@@ -9,6 +9,8 @@ __pycache__/
 *.db
 *.log
 .runtime/
+.idea/
+.opencode/
 backups/
 secrets/
 *.pem

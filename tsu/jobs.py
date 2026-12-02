@@ -127,25 +127,36 @@ def schedule_day(session: Session, now: datetime, timezone: str) -> list[str]:
 
 
 def schedule_production(session, now, timezone, times):
-    """Only due local slots, with a stable key and private-by-default API separate."""
-    from tsu.categories import category_for, theme_for
+    """Only due local slots, with a stable weighted category and private-by-default API."""
+    from tsu.content_pool import previous_category, select_theme
     from tsu.workflow import ProductionInput, enqueue
 
     local = now.astimezone(ZoneInfo(timezone))
+    date_iso = local.date().isoformat()
     ids = []
     for index, value in enumerate(times):
         hour, minute = map(int, value.split(":"))
         due = local.replace(hour=hour, minute=minute, second=0, microsecond=0)
         if due > local:
             continue
-        job, _ = enqueue(
-            session,
-            f"daily:{local.date().isoformat()}:{index + 1}",
-            ProductionInput(
-                concept=theme_for(category_for(local.date().isoformat(), index + 1)),
-                visibility="public",
-            ),
-        )
+        slot = index + 1
+        theme = select_theme(session, date_iso, slot, previous_category(session, date_iso, slot))
+        try:
+            job, _ = enqueue(
+                session,
+                f"daily:{date_iso}:{slot}",
+                ProductionInput(concept=theme, visibility="public"),
+            )
+        except IdempotencyConflict:
+            # Weekly weight updates may land between the first creation and a re-scan;
+            # the existing job always wins, later slots exclude its stored category.
+            from tsu.content_pool import scheduled_durable_key
+
+            job = session.get(
+                ProductionJob, scheduled_durable_key(f"daily:{date_iso}:{slot}")
+            )
+            if job is None:
+                raise
         ids.append(job.id)
     return ids
 

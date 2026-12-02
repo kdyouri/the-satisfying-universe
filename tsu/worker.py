@@ -122,3 +122,25 @@ celery_app.conf.beat_schedule["collect-video-performance"] = {
     "schedule": 60.0 * 60 * 6,
     "options": {"expires": 300},
 }
+
+
+@celery_app.task(name="tsu.trend_scout", soft_time_limit=600, time_limit=660)
+def trend_scout():
+    engine = make_engine(settings.database_url.get_secret_value())
+    try:
+        from tsu.trend_scout import run_weekly
+
+        result = run_weekly(settings, engine)
+        logger.info("Trend scout: %s", result)
+        return result
+    finally:
+        engine.dispose()
+
+
+# Runs daily but self-gates to Monday local time (plus a bootstrap run when no
+# selection weights exist yet), so the weekly cadence cannot drift.
+celery_app.conf.beat_schedule["weekly-trend-scout"] = {
+    "task": "tsu.trend_scout",
+    "schedule": 60.0 * 60 * 24,
+    "options": {"expires": 3600},
+}

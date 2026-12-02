@@ -44,6 +44,7 @@ class Settings(BaseSettings):
     public_origin: str = ""
     youtube_client_id: SecretStr = SecretStr("")
     youtube_client_secret: SecretStr = SecretStr("")
+    youtube_data_api_key: SecretStr = SecretStr("")
     youtube_login_hint: str = "admin.technoinno@gmail.com"
     youtube_channel_id: str = ""
     youtube_handle: str = "@techno-inno"

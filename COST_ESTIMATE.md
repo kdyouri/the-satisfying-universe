@@ -4,6 +4,16 @@ La préférence du propriétaire est désormais : coût bas et qualité suffisan
 Ce document remplace l'estimation initiale centrée sur des modèles plus chers.
 Les plafonds effectifs restent **0 $/jour et 0 $/mois**, sans dépense autorisée.
 
+## Scout de tendances hebdomadaire — 2 décembre 2026
+
+Nouvelle dépense récurrente plafonnée : le scout de tendances (lundi, Beat) réserve
+un maximum de **0,05 USD par semaine** pour son appel au modèle créatif (synthèse des
+formats montants/saturés et propositions de catégories) sous la gouvernance budgétaire
+standard : réservation avant soumission, règlement unique, jamais de répétition d'un
+appel incertain. La recherche YouTube Data API v3 elle-même est gratuite (quota de
+recherche hebdomadaire très en dessous du quota gratuit de 10 000 unités/jour). La
+sélection pondérée des catégories ne génère aucun coût supplémentaire.
+
 ## Résultat de l'essai autorisé — terminé en privé
 
 Vidéo G9wNpynDbPY, 91/100, musique et six langues, traitement HD confirmé. Coût réel

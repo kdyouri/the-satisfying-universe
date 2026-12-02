@@ -1,5 +1,38 @@
 # Owner tasks and handoffs
 
+## Deploy the trend-scout content engine — 2026-12-02 — DONE
+
+On the VPS (/opt/technoinno): full md5 diff showed exactly 10 divergent/new files and
+29 identical ones (no drift). Backups `.bak-20261202` for the seven replaced files
+(tsu/categories.py, config.py, models.py, jobs.py, worker.py, api.py, admin.html), scp
+of those plus the three new files (tsu/content_pool.py, tsu/trend_scout.py,
+migrations/versions/9c4a2f6e8b31_trend_reports_and_candidates.py), images rebuilt
+(api/worker/beat/migrate), `up -d` applied `alembic upgrade head` (revision 9c4a2f6e8b31;
+trend_reports and trend_candidates exist). `YOUTUBE_DATA_API_KEY` was already in `.env`
+(0600). Verified live in containers: the api Settings object reports the key present,
+the category pool loads the seven seeded categories (including satisfying_cleaning and
+garden_cuts), and the beat schedule includes weekly-trend-scout. The scout runs
+Mondays (bootstrap on the first day with no stored weights) and reserves at most
+0.05 USD per week under standard budget governance.
+
+## Update the VPS creative model — 2026-11-27 — DONE
+
+Completed with the owner over SSH (key already installed). On the VPS
+(/opt/technoinno): `.env` CREATIVE_MODEL line updated in place (backup
+`.env.bak-20261127`), the three changed code files (tsu/pilot.py, tsu/workflow.py,
+tsu/openrouter.py) were scp'd after a full diff showed no other divergence (backups
+`.bak-20261127`), the image was rebuilt and api/worker/beat recreated (worker/beat run
+under the compose `production` profile). Verified live in containers: settings match
+MODELS, guard passes; authenticated OpenRouter catalogue preflight for the creative
+model passed (no retirement date, structured outputs, pricing 0.75/3.75 per million
+tokens inside the 0.825/4.125 limits). First proof is the next scheduled video at
+12:00/20:00 Africa/Casablanca.
+
+Same procedure the same day for the second change: tsu/native_production.py,
+tsu/native_profile.py and tsu/media.py scp'd (backups `.bak-20261127-2`), api/worker
+and then beat rebuilt and recreated, all three verified on profile `native_audio_v6`
+with `loudness_leveling: False`; no queued or in-flight jobs existed at deployment.
+
 ## Recurrence live — 2026-11-06 evening
 
 Everything you decided is running: alerts (Gmail app password + received test), a

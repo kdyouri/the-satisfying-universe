@@ -1,22 +1,27 @@
 # Project status
 
-Updated: 2026-11-06, Africa/Casablanca.
+Updated: 2026-12-02, Africa/Casablanca.
 
-## Content strategy — five rotating categories with performance tracking
+## Content strategy — trend-scouted categories with seeds and weighted selection
 
-The owner defined five content categories (oddly satisfying, surreal & impossible,
-hypnotic visuals, AI comedy & animals, relaxing & magical worlds) to rotate across the
-two daily slots while keeping one recognizable identity. Implemented: a deterministic
-round-robin keyed on (date, slot) picks each slot's category (tsu/categories.py), and
-schedule_production enqueues that category's theme with a shared TechnoInno identity
-sentence in every brief. Failed slots resume with the same theme. Performance tracking
-is live: a Beat task collects view/like/comment counts for our public videos every six
-hours into the analytics table, and `python -m tsu.performance --report` aggregates
-per category sorted by average views. The two pre-strategy public videos report as
-uncategorized by design. Automatic weighting toward top categories is deliberately
-deferred until about two weeks of data exist. Deployed to api+worker+beat; 186 tests
-pass including four new category/performance tests. Evidence:
-docs/evidence/content-category-strategy-2026-11-06.json.
+The original five-category round-robin is replaced by a feedback-driven content engine.
+Every category carries a concrete seed library (8-12 specific scene ideas) and a shared
+trope blacklist (hamster chef, hydraulic press, kinetic sand slicing...) flows into every
+brief, because the repetition came from vague category descriptions, not the rotation
+itself. Two owner-requested categories were added: satisfying_cleaning and garden_cuts.
+A weekly trend scout Beat task searches the satisfying niche on YouTube (Data API v3,
+free quota), asks the creative model for rising/saturated formats and proposes category
+candidates with concrete seeds; the owner approves candidates in the studio and approved
+cards join the pool automatically. Slot selection is a pure deterministic function of
+(date, slot, weekly weights, previous slot category): weights are sqrt-damped average
+views per category, frozen every Monday into SystemSetting history by the same scout,
+with 25 percent exploration and no immediate category repeat, so scheduled jobs remain
+idempotent. The scout reserves a 0.05 USD weekly LLM allowance under the standard
+budget governance. Kids-format content is deliberately deferred to a separate future
+channel. Evidence: tests/test_categories.py, tests/test_content_pool.py,
+tests/test_trend_scout.py. Deployed to the VPS on 2026-12-02 (see MANUAL_TASKS.md):
+migration 9c4a2f6e8b31 applied, the API key is visible in the api container and the
+weekly-trend-scout beat entry is active.
 
 ## Recurrence ACTIVATED — first scheduled video published publicly
 
@@ -892,7 +897,36 @@ cap and any private test upload. Real token refresh/channel access are now verif
 Google project production/personal-use configuration and off-host recovery still need
 resolution before a daily autonomous launch. No account setup needs repeating.
 
-## Session artifact index
+## Native master untouched — 2026-11-27 (second change)
+
+The owner asked to keep the AI-produced video exactly as generated, so the loudness
+leveling edit (linear gain to -16 LUFS, the only local edit in the native flow) is
+removed. `NativeJobProducer.render` now copies the provider download byte-identical
+and fails unless the master sha256 equals the source sha256. Profile bumped to
+`native_audio_v6` with `loudness_leveling: False` (v5 jobs remain resumable, unchanged
+behavior for jobs already recorded). `level_loudness` and its media tests were removed;
+the native workflow tests now assert the master equals the source. Consequence accepted
+by the owner: if Veo produces very quiet audio, the review may again return
+`not_observable` and the video stops for manual review instead of being published
+automatically. Local `pytest -q` and `ruff check .` pass; deployed to the VPS with the
+same procedure as the creative-model change.
+
+## Creative model change — 2026-11-27
+
+The owner reported the creative output was not creative enough and approved switching
+the creative text model to `google/gemini-3.8-flash` (from `google/gemma-4-26b-a4b-it`).
+The quality-review (`google/gemini-3.1-flash-lite`) and video (`google/veo-3.1-lite`)
+models are unchanged. Live OpenRouter catalogue checks on 2026-11-27: structured outputs
+supported, no retirement notice, pricing 0.825/4.125 USD per million input/output tokens
+— roughly 0.013 USD per creative brief, about 2 percent of one 0.80 USD 16-second video
+attempt, so the lower-cost policy stays intact. Because Gemini 3.8 Flash reasoning is
+mandatory (no "none" effort), the creative call now sends `reasoning effort=low`, the
+creative reservation allowance rose from 0.01 to 0.05 USD, and chat token caps rose to
+2400 (pilot) and 5000 (production). The mock catalogue used by tests was replaced with
+the live-faithful Gemini 3.8 Flash entry. Local `pytest -q` and `ruff check .` pass.
+The VPS `.env` still needs the same `CREATIVE_MODEL` value before the next paid run.
+
+
 
 - Planning: ARCHITECTURE.md, IMPLEMENTATION_PLAN.md, COST_ESTIMATE.md, MANUAL_TASKS.md,
   DECISIONS.md, README.md, docs/RESEARCH.md, docs/BRAND_STARTER.md, docs/PROJECT_BRIEF.md.

@@ -1,3 +1,4 @@
+import json
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from html import escape
@@ -15,10 +16,12 @@ from sqlalchemy.exc import SQLAlchemyError
 from tsu.browser_auth import register_browser_routes
 from tsu.budget import exposure
 from tsu.config import Settings
+from tsu.content_pool import pool as category_pool
+from tsu.content_pool import weights_config
 from tsu.contracts import StrictModel
 from tsu.db import make_engine, make_sessions
 from tsu.jobs import IdempotencyConflict, create_job
-from tsu.models import Alert, BudgetGuard, ProductionJob
+from tsu.models import Alert, BudgetGuard, ProductionJob, TrendCandidate, TrendReport
 from tsu.native_profile import native_profile
 from tsu.security import OwnerAccess, OwnerIdentity
 from tsu.workflow import ProductionInput, enqueue, readiness
@@ -324,6 +327,81 @@ def create_app(
                 for a in alerts
             ]
 
+    def candidate_view(candidate: TrendCandidate) -> dict:
+        return {
+            "id": candidate.id,
+            "category_key": candidate.category_key,
+            "description": candidate.description,
+            "seeds": candidate.seeds,
+            "status": candidate.status,
+            "decided_at": candidate.decided_at,
+            "created_at": candidate.created_at,
+        }
+
+    def trends_data(limit: int = 10) -> dict:
+        with sessions() as session:
+            reports = session.scalars(
+                select(TrendReport).order_by(TrendReport.created_at.desc()).limit(limit)
+            ).all()
+            pending = session.scalars(
+                select(TrendCandidate)
+                .where(TrendCandidate.status == "proposed")
+                .order_by(TrendCandidate.created_at.desc())
+                .limit(limit * 5)
+            ).all()
+            decided = session.scalars(
+                select(TrendCandidate)
+                .where(TrendCandidate.status != "proposed")
+                .order_by(TrendCandidate.decided_at.desc())
+                .limit(limit * 5)
+            ).all()
+            return {
+                "pool": category_pool(session),
+                "selection_weights": weights_config(session),
+                "reports": [
+                    {"id": report.id, "week": report.week, "report": report.report}
+                    for report in reports
+                ],
+                "pending": [candidate_view(candidate) for candidate in pending],
+                "decided": [candidate_view(candidate) for candidate in decided],
+            }
+
+    @app.get("/api/trends", dependencies=protected)
+    def trends():
+        return trends_data()
+
+    def decide_candidate(candidate_id: str, status: str) -> dict:
+        with sessions.begin() as session:
+            candidate = session.get(TrendCandidate, candidate_id)
+            if candidate is None:
+                raise HTTPException(404, "Trend candidate not found")
+            if candidate.status == "proposed":
+                candidate.status, candidate.decided_at = status, datetime.now(UTC)
+            return candidate_view(candidate)
+
+    @app.post("/api/trends/candidates/{candidate_id}/approve", dependencies=protected)
+    def approve_candidate(candidate_id: str):
+        return decide_candidate(candidate_id, "approved")
+
+    @app.post("/api/trends/candidates/{candidate_id}/reject", dependencies=protected)
+    def reject_candidate(candidate_id: str):
+        return decide_candidate(candidate_id, "rejected")
+
+    @app.post("/trends/candidates/{candidate_id}/approve", include_in_schema=False)
+    async def approve_candidate_browser(
+        candidate_id: str, owner: Annotated[OwnerIdentity, Depends(require_admin)]
+    ):
+        # OwnerAccess validates the form CSRF token on this form-encoded POST.
+        decide_candidate(candidate_id, "approved")
+        return RedirectResponse("/admin", status_code=303)
+
+    @app.post("/trends/candidates/{candidate_id}/reject", include_in_schema=False)
+    async def reject_candidate_browser(
+        candidate_id: str, owner: Annotated[OwnerIdentity, Depends(require_admin)]
+    ):
+        decide_candidate(candidate_id, "rejected")
+        return RedirectResponse("/admin", status_code=303)
+
     @app.get("/api/openapi.json", dependencies=protected, include_in_schema=False)
     def openapi():
         return app.openapi()
@@ -386,6 +464,40 @@ def create_app(
             else "Production programmée désactivée. Le parcours est relié ; "
             "l’essai réel complet et les réglages de lancement restent à valider."
         )
+        with sessions() as session:
+            pending = session.scalars(
+                select(TrendCandidate)
+                .where(TrendCandidate.status == "proposed")
+                .order_by(TrendCandidate.created_at.desc())
+                .limit(10)
+            ).all()
+            weights_value = weights_config(session)
+        history = weights_value.get("history", [])
+        latest_weights = history[-1] if history else None
+        weights_status = (
+            "Poids actifs à partir du "
+            + escape(latest_weights["effective_from"])
+            + " : "
+            + escape(json.dumps(latest_weights.get("weights", {}), ensure_ascii=False))
+            if latest_weights
+            else "Aucun poids enregistré : sélection équiprobable avec exploration."
+        )
+        trend_rows = (
+            "".join(
+                f"<li><strong>{escape(candidate.category_key)}</strong> — "
+                f"{escape(candidate.description)}"
+                '<form style="display:inline" '
+                f'action="/trends/candidates/{escape(candidate.id)}/approve" method="post">'
+                f'<input type="hidden" name="csrf" value="{escape(owner.csrf)}">'
+                '<button type="submit">Approuver</button></form> '
+                '<form style="display:inline" '
+                f'action="/trends/candidates/{escape(candidate.id)}/reject" method="post">'
+                f'<input type="hidden" name="csrf" value="{escape(owner.csrf)}">'
+                '<button type="submit">Rejeter</button></form></li>'
+                for candidate in pending
+            )
+            or "<li>Aucun candidat en attente.</li>"
+        )
         return HTMLResponse(
             template.replace("{{jobs}}", jobs or "<li>No jobs yet</li>")
             .replace(
@@ -400,6 +512,8 @@ def create_app(
             .replace("{{youtube_languages}}", translations)
             .replace("{{youtube_edit_status}}", edit_status)
             .replace("{{production_status}}", escape(scheduled))
+            .replace("{{trends_weights}}", weights_status)
+            .replace("{{trends_pending}}", trend_rows)
             .replace(
                 "{{email_alert_status}}",
                 (

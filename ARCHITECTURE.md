@@ -33,6 +33,9 @@ flowchart LR
   Worker --> DB
   Worker --> Creative[Creative Director]
   Creative --> OR[OpenRouter]
+  Worker --> Scout[Trend Scout weekly]
+  Scout --> YT[YouTube Data API]
+  Scout --> OR
   Worker --> Producer[Video provider adapter]
   Producer --> OR
   Worker --> QA[FFprobe and multimodal quality control]
@@ -83,6 +86,12 @@ Provider-level key limits complement application limits. Stopping notifications 
 a visible persistent alert; external email/chat alerts need a configured, authorized channel.
 
 ## Provider and agent boundaries
+
+Content categories are not a fixed rotation: each category carries a concrete seed
+library and a trope blacklist that flow into every creative brief, a weekly Trend Scout
+agent researches the satisfying niche on YouTube and proposes category candidates that
+join the pool after owner approval, and slot selection is a deterministic
+performance-weighted choice frozen per week from published-video analytics.
 
 Creative Director returns a validated `CreativeBrief` with novelty history and versioned
 prompts. VideoProducer consumes a clip plan, validates the live catalogue, submits once,

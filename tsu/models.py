@@ -157,6 +157,23 @@ class ModelUsage(Record, Base):
     )
 
 
+class TrendReport(Record, Base):
+    __tablename__ = "trend_reports"
+    week: Mapped[str] = mapped_column(String(10))
+    report: Mapped[dict] = mapped_column(JSON)
+
+
+class TrendCandidate(Record, Base):
+    __tablename__ = "trend_candidates"
+    report_id: Mapped[str] = mapped_column(ForeignKey("trend_reports.id"))
+    category_key: Mapped[str] = mapped_column(String(100))
+    description: Mapped[str] = mapped_column(String(1000))
+    seeds: Mapped[list] = mapped_column(JSON)
+    status: Mapped[str] = mapped_column(String(20), default="proposed", index=True)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (CheckConstraint("status IN ('proposed','approved','rejected')"),)
+
+
 class SystemSetting(Base):
     __tablename__ = "system_settings"
     key: Mapped[str] = mapped_column(String(100), primary_key=True)
