@@ -363,7 +363,7 @@ def test_two_distinct_jobs_complete_and_resume_without_duplicate_paid_or_upload_
     "mode,expected",
     [
         ("qa_minor", "published"),
-        ("qa_visible_major", "awaiting_local_edit"),
+        ("qa_visible_major", "awaiting_owner_review"),
         ("qa_uncertain", "awaiting_owner_review"),
         ("qa_audio_unobservable", "awaiting_owner_review"),
         ("price_increase", "owner_attention"),
@@ -380,7 +380,17 @@ def test_production_quality_and_uncertain_cost_stops(pipeline, pg_sessions, mode
     before = sum(x["method"] == "POST" for x in events(OR))
     assert make().run(job)["status"] == expected
     assert sum(x["method"] == "POST" for x in events(OR)) == before
-    if expected != "published":
+    if mode.startswith("qa_") and mode != "qa_minor":
+        # Second rejection: one private upload for the owner's decision, never public.
+        assert any(x["method"] == "POST" for x in events(YT))
+        with pg_sessions() as db:
+            publication = db.scalar(select(Publication))
+            assert publication.status == "processed_private"
+            assert publication.published_at is None
+        with pg_sessions() as db:
+            job_row = db.get(ProductionJob, job)
+            assert job_row.payload["result"]["generation_attempts"] == 2
+    elif expected != "published":
         assert not any(x["method"] == "POST" for x in events(YT))
         with pg_sessions() as db:
             assert db.scalar(select(Alert)) is not None
@@ -649,7 +659,7 @@ def test_native_single_generation_preserves_download_and_blocks_edit_or_discard(
     job_id = create("native-original", "private", native=True)
     with pg_sessions() as db:
         profile = db.get(ProductionJob, job_id).payload["production_profile"]
-        assert profile["version"] == "native_audio_v5" and profile["clip_count"] == 1
+        assert profile["version"] == "native_audio_v6" and profile["clip_count"] == 1
     outcome = make().run(job_id)
     assert outcome["status"] == "completed_private", outcome
     with pg_sessions() as db:
@@ -659,8 +669,12 @@ def test_native_single_generation_preserves_download_and_blocks_edit_or_discard(
         video = db.get(Video, result["video_id"])
         asset = Path(video.final_key)
         source = Path(generation.parameters["local_key"])
+        # The published master is the provider download, byte-identical.
         assert asset.read_bytes() == source.read_bytes()
-        assert hashlib.sha256(asset.read_bytes()).hexdigest() == generation.parameters["sha256"]
+        assert hashlib.sha256(source.read_bytes()).hexdigest() == generation.parameters["sha256"]
+        assert hashlib.sha256(asset.read_bytes()).hexdigest() == video.sha256 == result["sha256"]
+        assert video.sha256 == generation.parameters["sha256"]
+        assert result["production_profile"]["loudness_leveling"] is False
         assert video.technical_metadata["metadata"]["streams"][0]["avg_frame_rate"] == "24/1"
         assert result["production_profile"]["postproduction"] is False
         assert result["actual_cost_usd"] == "0.644100"
@@ -681,7 +695,7 @@ def test_native_single_generation_preserves_download_and_blocks_edit_or_discard(
         )
         original = asset.read_bytes()
         asset.write_bytes(original + b"changed after generation")
-        with pytest.raises(UploadError, match="preserve the provider output"):
+        with pytest.raises(UploadError, match="must match the reviewed production record"):
             service.approved()
         asset.write_bytes(original)
         with pg_sessions.begin() as db:
@@ -721,7 +735,7 @@ def test_native_unavailable_or_unquoted_plan_stops_before_any_paid_post(pipeline
 @pytest.mark.parametrize(
     "mode,expected",
     [
-        ("native_silent", "owner_attention"),
+        ("native_silent", "awaiting_owner_review"),
         ("qa_visible_major", "awaiting_owner_review"),
         ("qa_minor", "completed_private"),
     ],
@@ -741,16 +755,45 @@ def test_native_audio_and_practical_quality_stop_without_editing_or_regenerating
     with pg_sessions() as db:
         generation = db.scalar(select(VideoGeneration))
         directory = settings.data_root / "jobs" / job_id
-        assert (directory / "first-video.mp4").read_bytes() == Path(
-            generation.parameters["local_key"]
-        ).read_bytes()
-    assert len([e for e in events(OR) if e["path"] == "/videos"]) == 1
-    if expected != "completed_private":
-        assert not events(YT)
+        master = (directory / "first-video.mp4").read_bytes()
+        source = Path(generation.parameters["local_key"]).read_bytes()
+        # Every master now passes through byte-identical, silent or not.
+        assert master == source
+    video_posts = len([e for e in events(OR) if e["path"] == "/videos"])
+    if expected == "completed_private":
+        assert video_posts == 1
+    else:
+        # One paid correction attempt, then the private fallback for the owner's decision.
+        assert video_posts == 2
+        assert any(x["method"] == "POST" for x in events(YT))
+        with pg_sessions() as db:
+            job = db.get(ProductionJob, job_id)
+            assert job.payload["result"]["rejection_fallback"] is True
+            assert "youtube.com/watch?v=" in job.reason
+            assert db.scalar(select(Publication)).status == "processed_private"
         paid_before = [e for e in events(OR) if e["method"] == "POST"]
         make().run(job_id)
         assert paid_before == [e for e in events(OR) if e["method"] == "POST"]
-        assert not events(YT)
+
+
+@pytest.mark.postgres
+def test_first_rejection_triggers_one_paid_correction_then_publishes(pipeline, pg_sessions):
+    from tsu.native_profile import MODEL
+
+    settings, make, create = pipeline
+    settings.video_model = MODEL
+    requests.post(OR + "/__control", json={"mode": "qa_fixable_once"}, timeout=5).raise_for_status()
+    job_id = create("native-correction", "public", native=True)
+    assert make().run(job_id)["status"] == "published"
+    video_posts = [e for e in events(OR) if e["path"] == "/videos"]
+    assert len(video_posts) == 2
+    assert "CORRECTED REGENERATION" in video_posts[1]["body"]["prompt"]
+    assert "Variation du reflet" in video_posts[1]["body"]["prompt"]
+    with pg_sessions() as db:
+        job = db.get(ProductionJob, job_id)
+        assert job.payload["result"]["generation_attempts"] == 2
+        assert job.payload["result"]["rejection_fallback"] is False
+        assert db.scalar(select(func.count()).select_from(VideoGeneration)) == 2
 
 
 @pytest.mark.postgres
@@ -775,6 +818,207 @@ def test_terminal_provider_error_body_stops_polling_and_keeps_known_intent(pipel
     assert make().run(job_id)["status"] == "owner_attention"
     assert before == [e for e in events(OR) if e["method"] == "POST"]
     assert not events(YT)
+
+
+def creative_events():
+    return [
+        e
+        for e in events(OR)
+        if e["path"] == "/chat/completions"
+        and not any(part.get("type") == "video_url" for part in e["body"]["messages"][0]["content"])
+    ]
+
+
+@pytest.mark.postgres
+def test_invalid_creative_brief_is_retried_with_fresh_calls_then_published(pipeline, pg_sessions):
+    from tsu.native_profile import MODEL
+
+    settings, make, create = pipeline
+    settings.video_model = MODEL
+    requests.post(
+        OR + "/__control", json={"mode": "bad_creative_once"}, timeout=5
+    ).raise_for_status()
+    job_id = create("creative-retry", "public", native=True)
+    assert make().run(job_id)["status"] == "published"
+    with pg_sessions() as db:
+        calls = db.get(ProductionJob, job_id).payload["calls"]
+        assert {"creative", "creative:retry2"} <= set(calls)
+        assert calls["creative"]["request_id"] != calls["creative:retry2"]["request_id"]
+    assert len(creative_events()) == 2
+    assert len([e for e in events(OR) if e["path"] == "/videos"]) == 1
+
+
+@pytest.mark.postgres
+def test_missing_brand_disclosure_is_repaired_locally_without_a_retry(pipeline, pg_sessions):
+    from tsu.native_profile import MODEL
+
+    settings, make, create = pipeline
+    settings.video_model = MODEL
+    requests.post(
+        OR + "/__control", json={"mode": "missing_brand_once"}, timeout=5
+    ).raise_for_status()
+    job_id = create("creative-repair", "public", native=True)
+    assert make().run(job_id)["status"] == "published"
+    with pg_sessions() as db:
+        job = db.get(ProductionJob, job_id)
+        assert set(job.payload["calls"]) == {"creative", "quality_native_audio_v6"}
+        assert "completed locally" in job.payload["creative_disclosure_repaired"]
+    assert len(creative_events()) == 1
+
+
+@pytest.mark.postgres
+def test_persistently_invalid_creative_brief_stops_after_three_attempts(pipeline, pg_sessions):
+    from tsu.native_profile import MODEL
+
+    settings, make, create = pipeline
+    settings.video_model = MODEL
+    requests.post(
+        OR + "/__control", json={"mode": "bad_creative_always"}, timeout=5
+    ).raise_for_status()
+    job_id = create("creative-exhaust", "public", native=True)
+    result = make().run(job_id)
+    assert result["status"] == "owner_attention"
+    assert "failed validation after 3 attempts" in result["reason"]
+    assert len(creative_events()) == 3
+    assert not [e for e in events(OR) if e["path"] == "/videos"]
+    assert not events(YT)
+    with pg_sessions() as db:
+        assert db.scalar(select(Alert).where(Alert.kind == "owner_attention")) is not None
+
+
+@pytest.mark.postgres
+def test_uncertain_earlier_attempt_stops_without_new_paid_requests(pipeline, pg_sessions):
+    import hashlib
+
+    from tsu.native_profile import MODEL
+
+    settings, make, create = pipeline
+    settings.video_model = MODEL
+    requests.post(OR + "/__control", json={"mode": "success"}, timeout=5).raise_for_status()
+    job_id = create("creative-uncertain", "public", native=True)
+    instruction = "NATIVE_SINGLE_GENERATION: stored uncertain instruction."
+    content = [{"type": "text", "text": instruction}]
+    digest = hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()
+    with pg_sessions.begin() as db:
+        job = db.get(ProductionJob, job_id)
+        job.payload = {
+            **job.payload,
+            "creative_instruction": instruction,
+            "calls": {
+                "creative": {
+                    "state": "done",
+                    "input_hash": digest,
+                    "content": json.dumps({"concept": "x"}),
+                    "cost_usd": "0.0001",
+                    "request_id": "gen-a",
+                },
+                "creative:retry2": {
+                    "state": "done",
+                    "input_hash": digest,
+                    "content": json.dumps({"title": "y"}),
+                    "cost_usd": "0.0001",
+                    "request_id": "gen-b",
+                },
+                "creative:retry3": {"state": "submitting", "input_hash": digest},
+            },
+        }
+        job.status = "queued"
+    assert make().run(job_id)["status"] == "owner_attention"
+    with pg_sessions() as db:
+        calls = db.get(ProductionJob, job_id).payload["calls"]
+        assert calls["creative:retry3"] == {"state": "submitting", "input_hash": digest}
+        assert "creative:retry4" not in calls
+    assert not creative_events()
+    assert not [e for e in events(OR) if e["method"] == "POST"]
+    assert not events(YT)
+
+
+@pytest.mark.postgres
+def test_reconciled_unbilled_attempt_is_skipped_with_a_fresh_stage(pipeline, pg_sessions):
+    import hashlib
+
+    from tsu.native_profile import MODEL
+
+    settings, make, create = pipeline
+    settings.video_model = MODEL
+    requests.post(OR + "/__control", json={"mode": "success"}, timeout=5).raise_for_status()
+    job_id = create("creative-reconciled", "public", native=True)
+    instruction = "NATIVE_SINGLE_GENERATION: stored reconciled instruction."
+    content = [{"type": "text", "text": instruction}]
+    digest = hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()
+    with pg_sessions.begin() as db:
+        job = db.get(ProductionJob, job_id)
+        job.payload = {
+            **job.payload,
+            "creative_instruction": instruction,
+            "calls": {
+                "creative": {
+                    "state": "done",
+                    "input_hash": digest,
+                    "content": json.dumps({"concept": "x"}),
+                    "cost_usd": "0.0001",
+                    "request_id": "gen-a",
+                },
+                "creative:retry2": {"state": "submitting", "input_hash": digest},
+            },
+        }
+    with pg_sessions.begin() as db:
+        job = db.get(ProductionJob, job_id)
+        job.payload = {
+            **job.payload,
+            "calls": {
+                **job.payload["calls"],
+                "creative:retry2": {
+                    "state": "reconciled_unbilled",
+                    "input_hash": digest,
+                    "evidence": "Provider usage equals settled sum; HTTP 429 was unbilled",
+                },
+            },
+        }
+        job.status = "queued"
+    assert make().run(job_id)["status"] == "published"
+    with pg_sessions() as db:
+        calls = db.get(ProductionJob, job_id).payload["calls"]
+        assert calls["creative:retry2"]["state"] == "reconciled_unbilled"
+        assert "creative:retry3" in calls
+    assert len(creative_events()) == 1
+
+
+@pytest.mark.postgres
+def test_requeued_owner_attention_job_retries_creative_from_stored_state(pipeline, pg_sessions):
+    import hashlib
+
+    from tsu.native_profile import MODEL
+
+    settings, make, create = pipeline
+    settings.video_model = MODEL
+    requests.post(OR + "/__control", json={"mode": "success"}, timeout=5).raise_for_status()
+    job_id = create("creative-resume", "public", native=True)
+    instruction = "NATIVE_SINGLE_GENERATION: stored bad brief instruction."
+    content = [{"type": "text", "text": instruction}]
+    with pg_sessions.begin() as db:
+        job = db.get(ProductionJob, job_id)
+        job.payload = {
+            **job.payload,
+            "creative_instruction": instruction,
+            "calls": {
+                "creative": {
+                    "state": "done",
+                    "input_hash": hashlib.sha256(
+                        json.dumps(content, sort_keys=True).encode()
+                    ).hexdigest(),
+                    "content": json.dumps({"concept": "x", "title": "y"}),
+                    "cost_usd": "0.000122",
+                    "request_id": "gen-stored",
+                }
+            },
+        }
+        job.status = "queued"
+    assert make().run(job_id)["status"] == "published"
+    with pg_sessions() as db:
+        calls = db.get(ProductionJob, job_id).payload["calls"]
+        assert {"creative", "creative:retry2"} <= set(calls)
+    assert len(creative_events()) == 1
 
 
 @pytest.mark.postgres
@@ -852,7 +1096,7 @@ def test_native_scoped_trial_one_private_cycle_under_170_with_global_flags_off(
     with pg_sessions() as db:
         job = db.scalar(select(ProductionJob))
         assert job.payload["private_trial_authorization"]["maximum_usd"] == "1.70"
-        assert job.payload["result"]["production_profile"]["version"] == "native_audio_v5"
+        assert job.payload["result"]["production_profile"]["version"] == "native_audio_v6"
         assert db.scalar(select(func.count(VideoGeneration.id))) == 1
         assert db.scalar(select(func.sum(ModelUsage.actual_usd))) <= Decimal("1.70")
         assert db.scalar(select(Publication)).published_at is None
@@ -912,7 +1156,7 @@ def test_native_v2_scoped_trial_free_theme_two_dollar_cap_one_private_cycle(
         job = db.scalar(select(ProductionJob))
         assert job.idempotency_key == NATIVE2_DURABLE_KEY
         assert job.payload["private_trial_authorization"]["maximum_usd"] == NATIVE2_LIMIT
-        assert job.payload["result"]["production_profile"]["version"] == "native_audio_v5"
+        assert job.payload["result"]["production_profile"]["version"] == "native_audio_v6"
         assert db.scalar(select(func.count(VideoGeneration.id))) == 1
         assert db.scalar(select(func.sum(ModelUsage.actual_usd))) <= Decimal("2.00")
         assert db.scalar(select(Publication)).published_at is None
@@ -968,7 +1212,7 @@ def test_native_v3_scoped_trial_veo_native_audio_one_dollar_cap_one_private_cycl
         assert job.idempotency_key == NATIVE3_DURABLE_KEY
         assert job.payload["private_trial_authorization"]["maximum_usd"] == NATIVE3_LIMIT
         profile = job.payload["result"]["production_profile"]
-        assert profile["version"] == "native_audio_v5"
+        assert profile["version"] == "native_audio_v6"
         assert profile["model"] == MODEL and profile["duration_seconds"] == 8
         assert db.scalar(select(func.count(VideoGeneration.id))) == 1
         assert db.scalar(select(func.sum(ModelUsage.actual_usd))) <= Decimal("1.00")

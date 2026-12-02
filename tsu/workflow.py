@@ -144,8 +144,10 @@ def workflow_lock(engine):
 class JobProducer(FirstVideo):
     expected_models = MODELS
     brief_schema = ProductionBrief
-    chat_tokens = 3500
-    price_limits = {"creative_model": ("0.10", "0.40"), "quality_model": ("0.25", "1.50")}
+    chat_tokens = 5000
+    price_limits = {"creative_model": ("0.825", "4.125"), "quality_model": ("0.25", "1.50")}
+    max_generation_attempts = 2
+    technical_failure_stops = False
 
     def completion_status(self, decision):
         return "running" if decision == "accepted" else super().completion_status(decision)
@@ -165,6 +167,7 @@ class JobProducer(FirstVideo):
     def __init__(self, settings, engine, provider, job_id, interval=20, polls=60):
         self.settings, self.engine, self.provider = settings, engine, provider
         self.sessions = make_sessions(engine)
+        self.disclosure_repaired = False
         self.models = {role: getattr(settings, role) for role in MODELS}
         if self.models != self.expected_models:
             raise RuntimeError("Review model capabilities and price limits before changing models")
@@ -230,7 +233,10 @@ class JobProducer(FirstVideo):
                 "action in the opening second, no intro, and end naturally; "
                 "a loop only if coherent. "
                 + sound_guidance
-                + "No invented achievements or claims. Return only the strict JSON object."
+                + "No invented achievements or claims. Critical requirement: the literal brand "
+                "word TechnoInno and a clear statement that the video and audio are "
+                "AI-generated must appear inside every one of the six descriptions, including "
+                "zh-CN. Return only the strict JSON object."
             )
             job.payload = {
                 **job.payload,
@@ -332,7 +338,7 @@ class ProductionWorkflow:
                     polls=self.polls,
                 )
                 result = producer.run()
-                if not result["quality_pass"]:
+                if not result["quality_pass"] and not result.get("rejection_fallback"):
                     status = (
                         "awaiting_local_edit"
                         if result["quality_decision"] == "local_edit"
@@ -346,8 +352,13 @@ class ProductionWorkflow:
                 if not self.settings.publishing_authorized:
                     return self.report(
                         job_id,
-                        "awaiting_publication_authorization",
-                        "Production approved; automatic upload is not authorized",
+                        "awaiting_owner_review"
+                        if not result["quality_pass"]
+                        else "awaiting_publication_authorization",
+                        "Production approved; automatic upload is not authorized"
+                        if result["quality_pass"]
+                        else result["quality_decision"],
+                        alert=True,
                     )
                 if self.publisher_factory:
                     publisher = self.publisher_factory(job_id, result)
@@ -355,6 +366,11 @@ class ProductionWorkflow:
                     from tsu.youtube_job import YouTubeJob
 
                     publisher = YouTubeJob(self.settings, self.engine, job_id, result)
+                if not result["quality_pass"]:
+                    # Owner-approved policy: after a rejected paid correction attempt, upload
+                    # privately for the owner's decision instead of leaving the video unused.
+                    publisher.target = "private"
+                    publisher.owner_fallback = True
                 try:
                     published = publisher.publish()
                 finally:
@@ -373,6 +389,15 @@ class ProductionWorkflow:
                 with self.sessions.begin() as db:
                     job = db.get(ProductionJob, job_id)
                     job.payload = {**job.payload, "publication_result": published}
+                if not result["quality_pass"]:
+                    return self.report(
+                        job_id,
+                        "awaiting_owner_review",
+                        f"{result['quality_decision']} after one paid correction attempt; "
+                        "the video was uploaded privately for your decision: "
+                        f"https://www.youtube.com/watch?v={published['video_id']}",
+                        alert=True,
+                    )
                 return self.report(job_id, target)
             except BudgetBlocked:
                 with self.sessions.begin() as db:

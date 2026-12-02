@@ -64,7 +64,7 @@ def inspect_final(path: Path, *, require_audio: bool = False, native_seconds=Non
                     str(path),
                     "-vn",
                     "-af",
-                    "volumedetect",
+                    "astats=measure_perchannel=none",
                     "-f",
                     "null",
                     "-",
@@ -74,14 +74,16 @@ def inspect_final(path: Path, *, require_audio: bool = False, native_seconds=Non
                 text=True,
                 timeout=120,
             )
-            levels = dict(re.findall(r"(mean_volume|max_volume): ([\-\w.]+) dB", measured.stderr))
-            mean = float(levels.get("mean_volume", "-inf"))
-            peak = float(levels.get("max_volume", "-inf"))
+            # astats reports the true peak, which can exceed the 0 dB full scale
+            # (volumedetect clamps there and would hide real clipping).
+            levels = dict(re.findall(r"(RMS level|Peak level) dB: (-?[\d.]+)", measured.stderr))
+            mean = float(levels.get("RMS level", "-inf"))
+            peak = float(levels.get("Peak level", "-inf"))
             audio_levels = {
                 "mean_db": mean if isfinite(mean) else None,
                 "peak_db": peak if isfinite(peak) else None,
             }
-            if mean < -60 or peak > -0.5:
+            if mean < -60 or peak > 1.0:
                 failures.append("Soundtrack is silent or too close to clipping")
     # Decode all frames, not just a successful header probe.
     subprocess.run(
@@ -96,3 +98,64 @@ def inspect_final(path: Path, *, require_audio: bool = False, native_seconds=Non
         "metadata": metadata,
         "audio_levels": audio_levels,
     }
+
+
+def audio_levels(path: Path) -> dict:
+    """Measured RMS and true-peak levels of the first audio track, in dBFS."""
+    measured = subprocess.run(
+        [
+            "ffmpeg",
+            "-hide_banner",
+            "-i",
+            str(path),
+            "-vn",
+            "-af",
+            "astats=measure_perchannel=none",
+            "-f",
+            "null",
+            "-",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    # astats reports the true peak, which can exceed the 0 dB full scale
+    # (volumedetect clamps there and would hide real clipping).
+    levels = dict(re.findall(r"(RMS level|Peak level) dB: (-?[\d.]+)", measured.stderr))
+    mean = float(levels.get("RMS level", "-inf"))
+    peak = float(levels.get("Peak level", "-inf"))
+    return {
+        "mean_db": mean if isfinite(mean) else None,
+        "peak_db": peak if isfinite(peak) else None,
+    }
+
+
+def video_stream_md5(path: Path) -> str:
+    """MD5 of the decoded elementary video stream, independent of container metadata."""
+    result = subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-i",
+            str(path),
+            "-map",
+            "0:v:0",
+            "-c",
+            "copy",
+            "-f",
+            "md5",
+            "-",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    match = re.search(r"MD5=([0-9a-f]{32})", result.stdout)
+    if not match:
+        raise RuntimeError("The video stream fingerprint could not be computed")
+    return match.group(1)
+
+

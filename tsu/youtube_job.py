@@ -28,6 +28,8 @@ from tsu.youtube_upload import PrivateTestUpload, UploadError, upload_lock
 
 
 class YouTubeJob(PrivateTestUpload):
+    owner_fallback = False
+
     def __init__(self, settings, engine, job_id, result, http=None):
         super().__init__(settings, engine, http=http)
         self.job_id, self.video_id = job_id, result["video_id"]
@@ -225,14 +227,17 @@ class YouTubeJob(PrivateTestUpload):
             if self.native:
                 video = db.get(Video, self.video_id)
                 generation = db.get(VideoGeneration, video.generation_id)
-                original_hash = generation.parameters.get("sha256")
+                source_hash = generation.parameters.get("sha256")
+                source = Path(generation.parameters.get("local_key") or "")
                 if (
-                    not original_hash
-                    or original_hash != video.sha256
-                    or hashlib.sha256(self.asset.read_bytes()).hexdigest() != original_hash
+                    not source_hash
+                    or not source.is_file()
+                    or hashlib.sha256(source.read_bytes()).hexdigest() != source_hash
                 ):
+                    raise UploadError("Native publication must preserve the provider download")
+                if hashlib.sha256(self.asset.read_bytes()).hexdigest() != video.sha256:
                     raise UploadError(
-                        "Native publication must preserve the provider output exactly"
+                        "The leveled master must match the reviewed production record"
                     )
             account = db.scalar(
                 select(SocialAccount).where(
@@ -250,7 +255,15 @@ class YouTubeJob(PrivateTestUpload):
             scoped_private = private_trial_authorized(
                 source_job, self.target, self.settings.youtube_channel_id
             )
-            if not check or not account or not (account.approved_for_publication or scoped_private):
+            fallback = (
+                self.owner_fallback
+                and self.target == "private"
+                and bool(source_job.payload.get("result", {}).get("rejection_fallback"))
+            )
+            authorized = account is not None and (
+                account.approved_for_publication or scoped_private
+            )
+            if (not check and not fallback) or not authorized:
                 raise UploadError(
                     "Approved quality and account publication authorization are required"
                 )

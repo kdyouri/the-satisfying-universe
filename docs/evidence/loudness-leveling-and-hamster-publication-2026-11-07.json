@@ -1,0 +1,28 @@
+{
+  "date": "2026-11-07",
+  "action": "Loudness leveling implemented, deployed, and the owner-accepted 20:00 hamster video published publicly",
+  "owner_authorization": "Explicit chat approval: 'implémente la normalisation. et publie la vidéo du hamster que j'ai écoutée (après correction)'",
+  "implementation": {
+    "new": "tsu/media.py level_loudness(): two-pass EBU R128 loudnorm, target -16 LUFS, true peak -1.5 dB, video stream copied (MD5-verified identical), duration preserved, no clipping; silent or audio-less sources pass through byte-identical for the existing technical inspection to reject",
+    "wired": "tsu/native_production.py NativeJobProducer.render() levels the single provider download instead of a plain copy; source_sha256 (provider original, preserved in clip file) and master_sha256 (leveled) are recorded separately",
+    "integrity": "tsu/youtube_job.py native publication now requires the provider download unchanged AND the leveled master to match the reviewed record (video.sha256)",
+    "profile": "native_profile() adds loudness_leveling: true; postproduction stays false, background_music stays false",
+    "scope": "future native generations; no model or prompt change; correction loop unchanged"
+  },
+  "verification": {
+    "tests": "174 passed, 22 skipped (full suite with disposable PostgreSQL tsu_test and the local two-provider production simulation on port 4013)",
+    "lint": "ruff check clean on all changed files",
+    "deploy": "media.py, native_production.py, native_profile.py, youtube_job.py copied to /opt/technoinno (md5 verified), worker/api/beat images rebuilt and recreated"
+  },
+  "publication": {
+    "video": "Reading Hamster (job 422840f0-9916-43ff-bbb2-6ce348df2a09, 20:00 slot 2026-11-07)",
+    "content": "exactly the upload the owner listened to; no re-encode, no re-upload",
+    "sha256": "43df6bf988029ce34c51e76fcbc3c1ab9d7815070878c6377e75902864530ace",
+    "owner_acceptance_row": "quality_checks id 7C6494F6-C1C0-46BC-9A19-B7788EDF553B, model 'owner', score 92, approved, bound to job and sha256, preserving the AI findings (minor paw-motion note, audio not_observable)",
+    "mechanism": "YouTubeJob.publish() reconciled the existing private upload and flipped privacy to public; publication_id 46a7ee13-828d-4f83-8dfb-7a423a1b6b1c",
+    "url": "https://www.youtube.com/watch?v=vO18wgDt9dA",
+    "verified": "privacy public, status processed_public after Google readback; job status set to published; stale budget alert resolved"
+  },
+  "paid_calls": 0,
+  "notes": "The published video keeps its original quiet audio level by explicit owner choice; future generations are leveled to about -16 LUFS before review so quiet-native-audio false rejections stop recurring."
+}

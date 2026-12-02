@@ -156,7 +156,8 @@ class OpenRouter:
             raise ProviderError("OpenRouter key could not be verified")
 
     def chat(
-        self, model: str, content: list, schema: dict, prices: tuple[str, str], max_tokens=1200
+        self, model: str, content: list, schema: dict, prices: tuple[str, str], max_tokens=1200,
+        reasoning: dict | None = None,
     ) -> ChatResult:
         wire_schema = strict_schema(schema)
         if model.startswith("google/gemini-"):
@@ -165,7 +166,7 @@ class OpenRouter:
             "model": model,
             "messages": [{"role": "user", "content": content}],
             "max_tokens": max_tokens,
-            "reasoning": {"enabled": False},
+            "reasoning": {"enabled": False} if reasoning is None else reasoning,
             "response_format": {
                 "type": "json_schema",
                 "json_schema": {

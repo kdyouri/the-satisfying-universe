@@ -96,3 +96,5 @@ def test_corrupt_video_is_not_accepted(tmp_path):
     path.write_bytes(b"not a video")
     with pytest.raises(subprocess.CalledProcessError):
         inspect_final(path)
+
+

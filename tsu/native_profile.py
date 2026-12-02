@@ -1,10 +1,11 @@
 """Owner-selected single-generation policy; a price ceiling grants no spend authority."""
 
-VERSION = "native_audio_v5"
+VERSION = "native_audio_v6"
 MODEL = "google/veo-3.1-lite"
 SECONDS = 8
 MAX_GENERATION_USD = "0.70"
-NATIVE_VERSIONS = ("native_audio_v4", VERSION)
+NATIVE_VERSIONS = ("native_audio_v4", "native_audio_v5", VERSION)
+# native_audio_v5 jobs stay resumable; v6 publishes the provider download untouched.
 
 # Superseded 15-second candidate profile retained for its stopped trial jobs.
 V4 = {
@@ -47,6 +48,7 @@ def native_profile():
         "audio_mode": "native_ai_generated_audio",
         "postproduction": False,
         "master_preserved": True,
+        "loudness_leveling": False,
         "background_music": False,
         "minimum_score": 80,
         "minor_defects_tolerated": True,

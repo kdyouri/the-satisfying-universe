@@ -1,3 +1,4 @@
+version: 1
 simulation: production
 routing: path
 mocks:

@@ -198,48 +198,44 @@
       }
     },
     {
-      "id": "google/gemma-4-26b-a4b-it",
-      "canonical_slug": "google/gemma-4-26b-a4b-it-20260403",
-      "hugging_face_id": "google/gemma-4-26B-A4B-it",
-      "name": "Google: Gemma 4 26B A4B ",
-      "created": 1775227989,
-      "description": "Gemma 4 26B A4B IT is an instruction-tuned Mixture-of-Experts (MoE) model from Google DeepMind. Despite 25.2B total parameters, only 3.8B activate per token during inference \u2014 delivering near-31B quality at...",
-      "context_length": 262144,
+      "id": "google/gemini-3.8-flash",
+      "canonical_slug": "google/gemini-3.8-flash-20260902",
+      "hugging_face_id": null,
+      "name": "Google: Gemini 3.8 Flash",
+      "created": 1788362056,
+      "description": "Gemini 3.8 Flash is Google's most intelligent Flash model with significant gains from 3.7 Flash across software engineering, agentic tasks, and multi-step reasoning....",
+      "context_length": 1048576,
       "architecture": {
-        "modality": "text+image+video->text",
+        "modality": "text+image+file+audio+video->text",
         "input_modalities": [
-          "image",
           "text",
-          "video"
+          "image",
+          "video",
+          "file",
+          "audio"
         ],
         "output_modalities": [
           "text"
         ],
-        "tokenizer": "Gemma",
+        "tokenizer": "Gemini",
         "instruct_type": null
       },
       "pricing": {
-        "prompt": "0.000000027",
-        "completion": "0.00000008",
-        "input_cache_read": "0.000000013"
+        "prompt": "0.000000825",
+        "completion": "0.000004125",
+        "input_cache_read": "0.0000000825"
       },
       "top_provider": {
-        "context_length": 262144,
-        "max_completion_tokens": 32768,
+        "context_length": 1048576,
+        "max_completion_tokens": 65536,
         "is_moderated": false
       },
       "per_request_limits": null,
       "supported_parameters": [
-        "frequency_penalty",
         "include_reasoning",
-        "logit_bias",
-        "logprobs",
-        "max_completion_tokens",
         "max_tokens",
-        "min_p",
-        "presence_penalty",
         "reasoning",
-        "repetition_penalty",
+        "reasoning_effort",
         "response_format",
         "seed",
         "stop",
@@ -247,20 +243,14 @@
         "temperature",
         "tool_choice",
         "tools",
-        "top_k",
-        "top_logprobs",
         "top_p"
       ],
-      "default_parameters": {
-        "temperature": 1,
-        "top_p": 0.95,
-        "top_k": 64
-      },
+      "default_parameters": {},
       "supported_voices": null,
       "knowledge_cutoff": null,
       "expiration_date": null,
       "links": {
-        "details": "/api/v1/models/google/gemma-4-26b-a4b-it-20260403/endpoints"
+        "details": "/api/v1/models/google/gemini-3.8-flash-20260902/endpoints"
       },
       "endpoints": [
         "/api/v1/chat/completions",
@@ -271,14 +261,20 @@
       "benchmarks": {
         "design_arena": [],
         "artificial_analysis": {
-          "intelligence_index": null,
-          "coding_index": 39.3,
-          "agentic_index": 2.9
+          "intelligence_index": 30.7,
+          "coding_index": null,
+          "agentic_index": null
         }
       },
       "reasoning": {
-        "mandatory": false,
-        "default_enabled": false
+        "mandatory": true,
+        "default_enabled": true,
+        "supported_efforts": [
+          "high",
+          "medium",
+          "low"
+        ],
+        "default_effort": "medium"
       }
     }
   ]

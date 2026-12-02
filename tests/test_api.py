@@ -104,7 +104,7 @@ def test_readiness_caps_and_admin(client):
     assert result["capabilities"]["publishing_available"] is False
     assert result["daily_cap_usd"] == "0"
     profile = result["capabilities"]["production_profile"]
-    assert profile["version"] == "native_audio_v5"
+    assert profile["version"] == "native_audio_v6"
     assert profile["audio_mode"] == "native_ai_generated_audio"
     assert profile["duration_seconds"] == 8 and profile["clip_count"] == 1
     assert profile["postproduction"] is False and profile["master_preserved"]

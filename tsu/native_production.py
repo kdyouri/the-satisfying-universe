@@ -1,4 +1,4 @@
-"""One provider output with native audio; publication media is never edited."""
+"""One provider output with native audio; the published master is the untouched download."""
 
 import hashlib
 import json
@@ -110,7 +110,10 @@ class NativeJobProducer(JobProducer):
                 "relevant subject "
                 "hashtags in hashtags; no #viral/#fyp and no hashtags inside the prose. No "
                 "invented "
-                "claims. Return only the strict JSON object."
+                "claims. Critical requirement: the literal brand word TechnoInno and a clear "
+                "statement that the video and audio are AI-generated must appear inside every "
+                "one of the six descriptions, including zh-CN. Return only the strict JSON "
+                "object."
             )
             job.payload = {
                 **job.payload,
@@ -127,10 +130,18 @@ class NativeJobProducer(JobProducer):
             raise RuntimeError("Native output requires exactly one source; assembly is prohibited")
         source = clips[0]
         digest = hashlib.sha256(source.read_bytes()).hexdigest()
+        # Owner policy 2026-11-27: publish the provider download byte-identical; no
+        # loudness leveling or any other local edit. A silent source still passes
+        # through untouched for the technical inspection to reject downstream.
         shutil.copyfile(source, final)
-        if hashlib.sha256(final.read_bytes()).hexdigest() != digest:
-            raise RuntimeError("The native master must match the provider download exactly")
-        return {**native_profile(), "source_sha256": digest, "master_sha256": digest}
+        master = hashlib.sha256(final.read_bytes()).hexdigest()
+        if master != digest:
+            raise RuntimeError("The master must be byte-identical to the provider download")
+        return {
+            **native_profile(),
+            "source_sha256": digest,
+            "master_sha256": master,
+        }
 
     def final_decision(self, decision):
         return "manual_review" if decision == "local_edit" else decision

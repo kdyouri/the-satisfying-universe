@@ -1,0 +1,34 @@
+{
+  "date": "2026-11-07",
+  "action": "Deep audit of why the AI quality reviewer keeps rejecting videos",
+  "method": "All 9 quality_checks rows reviewed; ffmpeg astats measured on local masters and review proxies; review code path read (tsu/production.py review_proxy + review_instruction, tsu/contracts.py PracticalReview.decision, tsu/media.py inspect_final, tsu/pilot.py correction_prompt)",
+  "verdict_history": [
+    {"date": "2026-11-04", "score": 82, "outcome": "rejected", "cause": "visual continuity break (legitimate major visual defect)"},
+    {"date": "2026-11-05", "score": 91, "outcome": "approved"},
+    {"date": "2026-11-05", "score": 90, "outcome": "rejected", "cause": "audio problem: repetitive water sound"},
+    {"date": "2026-11-06", "score": 97, "outcome": "rejected", "cause": "audio problem: electronic hum instead of material sounds"},
+    {"date": "2026-11-06", "score": 97, "outcome": "approved", "cause": "re-review passed"},
+    {"date": "2026-11-06", "score": 93, "outcome": "rejected", "cause": "audio totally absent (RMS -47.0 dB); owner later accepted manually"},
+    {"date": "2026-11-07", "score": 99, "outcome": "approved", "cause": "audio coherent"},
+    {"date": "2026-11-07", "score": 92, "outcome": "rejected", "cause": "audio not_observable (first hamster attempt, 20:03, kept in job payload only)"},
+    {"date": "2026-11-07", "score": 92, "outcome": "rejected", "cause": "audio not_observable (hamster correction, 21:38)"}
+  ],
+  "finding_1_visuals_are_never_the_blocker": "Every rejection since 2026-11-05 is audio-related; visual scores run 90-99 with technical_pass=true and no major issues. Both hamster videos had one minor inspection-only paw-motion note.",
+  "finding_2_measured_loudness": {
+    "published_12h_liquid_swirls_approved_99": {"rms_db": -24.2, "peak_db": 0.0},
+    "hamster_attempt1_rejected": {"rms_db": -41.5, "peak_db": -0.3},
+    "hamster_correction_rejected": {"rms_db": -38.6, "peak_db": -17.3},
+    "matcha_rejected_yesterday": {"rms_db": -47.0},
+    "reading": "The rejected videos carry real but very quiet native audio: 14-23 dB below the approved reference. Peaks show the sounds exist; average level sits near casual-playback audibility."
+  },
+  "finding_3_review_proxy_is_faithful": "The 540x960/64k AAC review proxy preserves levels exactly (RMS -38.7 vs master -38.6); the reviewer is not losing audio in transit.",
+  "finding_4_all_or_nothing_rule": "contracts.py PracticalReview.decision requires audio_coherence == 'coherent' for approval; 'problem' and 'not_observable' both force manual_review even at score 92-99. The review prompt says 'Quiet sound is allowed' but the decision code gives quiet-but-present audio no path to acceptance.",
+  "finding_5_correction_loop_cannot_fix_loudness": "correction_prompt tells the provider to 'regenerate coherent sound', but the sound is coherent - it is quiet. Re-rolling Veo produced -41.5 then -38.6 RMS; both rejected. Each futile retry costs 0.64 USD.",
+  "finding_6_technical_gate_is_loose": "media.py fails only RMS < -60 dB or clipping; -38 to -47 dB passes, so the pipeline itself certifies the audio as present while the reviewer then vetoes it.",
+  "recommended_fix": "Normalize master loudness (EBU R128, target about -16 LUFS, true-peak limit -1.5 dBTP) with ffmpeg before the review step: same native AI audio track, gain only, no added music, no montage, zero provider cost. Then re-review the SAME video instead of paying for a new generation. Fallback to manual review if the re-review still fails. Aligns published loudness with YouTube normalization too.",
+  "alternatives": [
+    "Accept not_observable when measured audio exists (RMS > -45, real peaks): no render change but publishes genuinely quiet videos that YouTube will play much quieter than surrounding content",
+    "Prompt-side louder foley requests: already proven unreliable across three consecutive failures"
+  ],
+  "owner_decision_needed": "Approve audio leveling policy change (postproduction stays 'no added track'; leveling only) and/or the re-review-without-regeneration rule"
+}

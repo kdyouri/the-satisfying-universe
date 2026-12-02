@@ -67,9 +67,10 @@ http.createServer(async (req, res) => {
     const scores = {visual_realism: 23, motion_quality: 18, aesthetic_quality: 18,
       prompt_compliance: 18, technical_quality: 14, technical_pass: true, severe_defects: [],
       issues: [], audio_coherence: 'coherent'};
-    if (mode === 'qa_minor' || mode === 'qa_visible_major' || mode === 'qa_uncertain') {
+    const qaMajor = mode === 'qa_visible_major' || (mode === 'qa_fixable_once' && qaCount === 0);
+    if (mode === 'qa_minor' || qaMajor || mode === 'qa_uncertain') {
       scores.issues = [{start_seconds: 1.0, end_seconds: 1.4,
-        severity: mode === 'qa_visible_major' ? 'major' : 'minor',
+        severity: qaMajor ? 'major' : 'minor',
         visibility: mode === 'qa_uncertain' ? 'uncertain' : 'normal_playback',
         remedy: 'local_edit', description: 'Variation du reflet au raccord',
         evidence: 'Le reflet change de position sur le bol pendant le raccord.'}];
@@ -87,6 +88,14 @@ http.createServer(async (req, res) => {
         const localizations=Object.fromEntries(['en','fr','es','it','ru','zh-CN'].map(code=>[
           code,{title:`Synthetic ${code} video ${n}`,description:`TechnoInno ${code}: AI-generated visuals. Original ${native ? 'AI-generated audio' : effects ? 'synthesized sound effects' : 'music'}. ${n}`}
         ]));
+        if (mode === 'bad_creative_once' && n === 1 || mode === 'bad_creative_always') {
+          localizations.en.title = 'X'.repeat(101); // Defect that no local repair may fix.
+        }
+        if (mode === 'missing_brand_once' && n === 1) {
+          for (const code of ['en','fr','es','it','ru','zh-CN']) {
+            localizations[code].description = localizations[code].description.replace('TechnoInno ', '');
+          }
+        }
         output={...brief,concept:`Distinct synthetic concept ${n}`,title:localizations.en.title,
           description:localizations.en.description,localizations,hashtags:['#LiquidFlow','#Macro']};
         if (native) { output.prompts = [brief.prompts[0] + ' Native synchronized liquid flow sounds, no music, one continuous 15-second scene.']; output.sound_plan = null; }

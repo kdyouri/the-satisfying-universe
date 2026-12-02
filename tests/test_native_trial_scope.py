@@ -125,7 +125,7 @@ def test_native_trial_v3_proposal_is_veo_native_audio_one_dollar_cap():
     assert plan["operation"] == NATIVE3_KEY
     assert plan["maximum_additional_usd"] == "1.00"
     assert plan["theme"] == NATIVE3_THEME and "chosen freely" in plan["theme"]
-    assert plan["profile"]["version"] == "native_audio_v5"
+    assert plan["profile"]["version"] == "native_audio_v6"
     assert plan["profile"]["model"] == "google/veo-3.1-lite"
     assert plan["profile"]["clip_count"] == 1 and plan["profile"]["duration"] == 8
     assert plan["profile"]["generate_audio"] and not plan["profile"]["postproduction"]
@@ -188,7 +188,7 @@ def test_native_v2_scope_accepts_a_free_theme_and_preserves_old_holds(local_engi
         job = db.get(ProductionJob, first["job_id"])
         assert job.idempotency_key == NATIVE2_DURABLE_KEY
         assert job.payload["private_trial_authorization"]["maximum_usd"] == NATIVE2_LIMIT
-        assert job.payload["production_profile"]["version"] == "native_audio_v5"
+        assert job.payload["production_profile"]["version"] == "native_audio_v6"
         db.add(
             ModelUsage(
                 operation_key=job.idempotency_key + ":uncertain",
@@ -262,7 +262,7 @@ def test_native_v3_scope_accepts_free_theme_and_veo_profile(local_engine):
         job = db.get(ProductionJob, first["job_id"])
         assert job.idempotency_key == NATIVE3_DURABLE_KEY
         assert job.payload["private_trial_authorization"]["maximum_usd"] == NATIVE3_LIMIT
-        assert job.payload["production_profile"]["version"] == "native_audio_v5"
+        assert job.payload["production_profile"]["version"] == "native_audio_v6"
         assert job.payload["production_profile"]["model"] == "google/veo-3.1-lite"
 
 
@@ -340,7 +340,7 @@ def test_native_scope_remaining_budget_preserves_global_flags_and_old_holds(loca
     with sessions.begin() as db:
         job = db.get(ProductionJob, first["job_id"])
         assert job.payload["private_trial_authorization"]["maximum_usd"] == NATIVE_LIMIT
-        assert job.payload["production_profile"]["version"] == "native_audio_v5"
+        assert job.payload["production_profile"]["version"] == "native_audio_v6"
         db.add(
             ModelUsage(
                 operation_key=job.idempotency_key + ":uncertain",

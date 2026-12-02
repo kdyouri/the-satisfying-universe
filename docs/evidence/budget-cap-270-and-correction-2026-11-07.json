@@ -1,0 +1,42 @@
+{
+  "date": "2026-11-07",
+  "action": "Daily budget cap raised 2.00 -> 2.70 USD and 20:00-slot correction re-dispatched",
+  "owner_authorization": "Explicit chat approval after the cap was shown not to cover the policy's own worst case (2 slots x 2 video attempts ~ 2.58 USD/day); monthly cap kept at 45.00 USD",
+  "changes": {
+    "env": "/opt/technoinno/.env DAILY_BUDGET_USD=2.00 -> 2.70 (MONTHLY_BUDGET_USD unchanged 45.00)",
+    "env_backup": "/opt/technoinno/backups/env-before-daily-cap-270-20261107T*.env",
+    "containers": "worker, api, beat force-recreated to reload settings"
+  },
+  "job": {
+    "id": "422840f0-9916-43ff-bbb2-6ce348df2a09",
+    "slot": "2026-11-07 20:00 Africa/Casablanca",
+    "theme": "ai_comedy_animals",
+    "title": "Reading Hamster",
+    "path": "attempt 1 (0.64 USD) scored 92 but audio not_observable; paid correction blocked by cap -> budget_blocked; after cap raise, correction attempt 2 ran to completion"
+  },
+  "correction_outcome": {
+    "video_cost_usd": "0.640000",
+    "review_cost_usd": "0.000594",
+    "quality_score": 92,
+    "technical_pass": true,
+    "approved": false,
+    "rejection_reason": "manual_review",
+    "audio_coherence": "not_observable",
+    "publication": {
+      "privacy": "private",
+      "url": "https://www.youtube.com/watch?v=vO18wgDt9dA",
+      "verified": "processed, hd, six languages verified",
+      "sha256": "43df6bf988029ce34c51e76fcbc3c1ab9d7815070878c6377e75902864530ace"
+    },
+    "job_status": "awaiting_owner_review"
+  },
+  "local_copy": "generated/review-2000/reading-hamster-correction.mp4 (sha256 verified identical to the uploaded master)",
+  "spend_after": {
+    "day_settled_usd": "2.5633 of 2.70",
+    "month_settled_usd": "about 5.60 of 45.00",
+    "unresolved_reservations": 0
+  },
+  "pattern_note": "Second consecutive case (after 2026-11-06 matcha video) where Veo native audio for quiet macro scenes is judged not_observable; correction attempt did not change the outcome. Owner decision pending on the private upload.",
+  "paid_calls": 2,
+  "new_paid_calls_authorized_by": "owner cap raise decision"
+}
