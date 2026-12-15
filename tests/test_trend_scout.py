@@ -170,6 +170,49 @@ def seed_published_video(db, suffix: str, views: str):
         )
 
 
+def test_run_weekly_auto_approves_and_sweeps_pending(tmp_path, local_engine):
+    now = datetime(2026, 12, 7, 10, tzinfo=UTC)  # a Monday
+    settings = full_settings(tmp_path)
+    settings.trend_auto_approve = True
+    with make_sessions(local_engine).begin() as db:
+        report = TrendReport(week="2026-W50", report={})
+        db.add(report)
+        db.flush()
+        db.add(
+            TrendCandidate(
+                report_id=report.id,
+                category_key="earlier_pending",
+                description="Proposed in an earlier week.",
+                seeds=["a seed long enough for validation"],
+                status="proposed",
+            )
+        )
+    summary = run_weekly(settings, local_engine, now=now, fetch=injected_fetch, chat=injected_chat)
+    assert summary["stored_candidates"] == ["desk_restoration"]
+    sessions = make_sessions(local_engine)
+    with sessions() as db:
+        statuses = {
+            c.category_key: (c.status, c.decided_at is not None)
+            for c in db.scalars(select(TrendCandidate))
+        }
+    assert statuses["earlier_pending"] == ("approved", True)
+    assert statuses["desk_restoration"] == ("approved", True)
+
+
+def test_run_weekly_defaults_to_the_real_fetcher(tmp_path, local_engine, monkeypatch):
+    now = datetime(2026, 12, 7, 10, tzinfo=UTC)  # a Monday
+    called = {}
+
+    def fake_default_fetch(api_key, published_after):
+        called["api_key"], called["after"] = api_key, published_after
+        return []
+
+    monkeypatch.setattr("tsu.trend_scout.fetch_youtube_trends", fake_default_fetch)
+    with pytest.raises(RuntimeError, match="PostgreSQL budget reservations"):
+        run_weekly(full_settings(tmp_path), local_engine, now=now)
+    assert called == {"api_key": "test-key", "after": "2026-11-07T10:00:00Z"}
+
+
 def test_run_weekly_stores_report_and_candidates(tmp_path, local_engine):
     now = datetime(2026, 12, 7, 10, tzinfo=UTC)  # a Monday
     summary = run_weekly(

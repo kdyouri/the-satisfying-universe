@@ -27,6 +27,7 @@ from tsu.db import make_sessions
 from tsu.models import Alert, Concept, SystemSetting, TrendCandidate, TrendReport, utcnow
 from tsu.openrouter import OpenRouter, ProviderError
 from tsu.performance import report as performance_report
+from tsu.pilot import CREATIVE_REASONING
 
 SEARCH_ENDPOINT = "https://www.googleapis.com/youtube/v3/search"
 VIDEOS_ENDPOINT = "https://www.googleapis.com/youtube/v3/videos"
@@ -199,6 +200,7 @@ def weekly_brief(
                         schema,
                         CREATIVE_PRICE_CAPS,
                         max_tokens=MAX_TOKENS,
+                        reasoning=CREATIVE_REASONING,
                     )
                 except ProviderError:
                     # Unknown cost: the reservation is retained for reconciliation.
@@ -231,6 +233,7 @@ def run_weekly(
     """Run one weekly research cycle: fetch, synthesize, store, freeze weights."""
     sessions = make_sessions(engine)
     now = now or datetime.now(UTC)
+    fetch = fetch or fetch_youtube_trends
     local_now = now.astimezone(ZoneInfo(settings.tz))
     week = local_now.strftime("%G-W%V")
     api_key = settings.youtube_data_api_key.get_secret_value()
@@ -292,6 +295,12 @@ def run_weekly(
         db.flush()
         existing = set(pool_keys)
         stored = []
+        decided = utcnow() if settings.trend_auto_approve else None
+        if settings.trend_auto_approve:
+            for pending in db.scalars(
+                select(TrendCandidate).where(TrendCandidate.status == "proposed")
+            ):
+                pending.status, pending.decided_at = "approved", decided
         for card in brief.category_candidates:
             if card.category_key in existing:
                 continue
@@ -302,7 +311,8 @@ def run_weekly(
                     category_key=card.category_key,
                     description=card.description,
                     seeds=card.seeds,
-                    status="proposed",
+                    status="approved" if settings.trend_auto_approve else "proposed",
+                    decided_at=decided,
                 )
             )
             stored.append(card.category_key)

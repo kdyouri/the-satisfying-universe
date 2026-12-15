@@ -48,6 +48,7 @@ class Settings(BaseSettings):
     youtube_login_hint: str = "admin.technoinno@gmail.com"
     youtube_channel_id: str = ""
     youtube_handle: str = "@techno-inno"
+    trend_auto_approve: bool = False
     token_encryption_key: SecretStr = SecretStr("")
 
     @field_validator("alert_email_to", "smtp_from")
