@@ -118,6 +118,151 @@ def test_readiness_caps_and_admin(client):
     assert "no-store" in admin.headers["cache-control"]
 
 
+def test_admin_page_lists_unresolved_alerts(client, local_engine):
+    from tsu.db import make_sessions
+    from tsu.models import Alert
+
+    with make_sessions(local_engine).begin() as db:
+        db.add(
+            Alert(
+                dedupe_key="problem",
+                kind="awaiting_owner_review",
+                message="Production job-9: needs review",
+            )
+        )
+    admin = client.get("/admin")
+    assert admin.status_code == 200
+    assert "attend votre avis" in admin.text
+    assert "Production job-9: needs review" in admin.text
+    assert "awaiting_owner_review" in admin.text
+    assert "Aucune alerte en cours" not in admin.text
+    assert "<th>Quand</th>" in admin.text and "<th>Travail</th>" in admin.text
+    assert admin.text.count("<tr>") >= 2
+    assert "Marquer traitée" in admin.text
+
+
+def test_alert_resolve_api_hides_from_list(client, local_engine):
+    from tsu.db import make_sessions
+    from tsu.models import Alert
+
+    with make_sessions(local_engine).begin() as db:
+        db.add(
+            Alert(
+                dedupe_key="problem",
+                kind="awaiting_owner_review",
+                message="Production job-9: needs review",
+            )
+        )
+    alert_id = client.get("/api/alerts").json()[0]["id"]
+    assert client.post(f"/api/alerts/{alert_id}/resolve").json()["resolved"] is True
+    assert client.get("/api/alerts").json() == []
+    assert client.post("/api/alerts/missing/resolve").status_code == 404
+    admin = client.get("/admin")
+    assert "Aucune alerte en cours" in admin.text
+
+
+def test_browser_alert_resolve_requires_csrf_and_redirects(local_engine):
+    import re
+    from datetime import timedelta
+
+    from tsu.db import make_sessions
+    from tsu.models import Alert, OwnerSession, utcnow
+    from tsu.security import OWNER_COOKIE, csrf_for, digest
+
+    with make_sessions(local_engine).begin() as db:
+        db.add(
+            OwnerSession(
+                token_hash=digest("session-raw"),
+                secret_version=digest(TOKEN),
+                expires_at=utcnow() + timedelta(hours=1),
+            )
+        )
+        db.add(
+            Alert(
+                dedupe_key="problem",
+                kind="awaiting_owner_review",
+                message="Production job-9: needs review",
+            )
+        )
+    client = TestClient(create_app(Settings(_env_file=None, admin_token=TOKEN), local_engine))
+    client.cookies.set(OWNER_COOKIE, "session-raw")
+    page = client.get("/admin", headers={"Accept": "text/html"})
+    alert_id = re.search(r'action="/alerts/([^/]+)/resolve"', page.text).group(1)
+    assert client.post(f"/alerts/{alert_id}/resolve", data={"csrf": "wrong"}).status_code == 403
+    response = client.post(
+        f"/alerts/{alert_id}/resolve", data={"csrf": csrf_for("session-raw", TOKEN)},
+        follow_redirects=False,
+    )
+    assert response.status_code == 303 and response.headers["location"] == "/admin"
+    assert "Aucune alerte en cours" in client.get("/admin", headers={"Accept": "text/html"}).text
+
+
+def test_alert_work_column_links_to_video_or_channel(local_engine):
+    from tsu.db import make_sessions
+    from tsu.models import Alert, ProductionJob
+
+    settings = Settings(
+        _env_file=None, admin_token=TOKEN, youtube_channel_id="UC8DbuevZRxVTWxltG9oDFRw"
+    )
+    with TestClient(create_app(settings, local_engine)) as client:
+        client.headers["Authorization"] = f"Bearer {TOKEN}"
+        with make_sessions(local_engine).begin() as db:
+            db.add(
+                ProductionJob(
+                    id="published-job-0001",
+                    idempotency_key="key-1",
+                    payload_hash="hash-1",
+                    payload={"publication_result": {"video_id": "abcVideoID12"}},
+                )
+            )
+            db.add(
+                Alert(
+                    dedupe_key="production:published-job-0001:awaiting_owner_review",
+                    kind="awaiting_owner_review",
+                    message="Production published-job-0001: needs review",
+                )
+            )
+            db.add(
+                Alert(
+                    dedupe_key="problem-no-video",
+                    kind="awaiting_owner_review",
+                    message="Production unpublished-job-1: needs review",
+                )
+            )
+        page = client.get("/admin").text
+        assert "https://studio.youtube.com/video/abcVideoID12/edit" in page
+        assert "Ouvrir la vidéo" in page
+        assert "https://studio.youtube.com/channel/UC8DbuevZRxVTWxltG9oDFRw/videos/short" in page
+        assert "Chaîne · Shorts" in page
+        assert "/api/jobs/" not in page
+
+
+def test_admin_alerts_pagination(client, local_engine):
+    from tsu.db import make_sessions
+    from tsu.models import Alert
+
+    with make_sessions(local_engine).begin() as db:
+        from datetime import timedelta
+
+        from tsu.models import utcnow
+
+        for index in range(21):
+            db.add(
+                Alert(
+                    dedupe_key=f"problem-{index}",
+                    kind="awaiting_owner_review",
+                    message=f"Production job-{index}: needs review",
+                    created_at=utcnow() - timedelta(minutes=index),
+                )
+            )
+    first = client.get("/admin")
+    assert "Page 1 sur 2" in first.text and "Suivantes" in first.text
+    assert "job-0: needs review" in first.text and "job-20: needs review" not in first.text
+    second = client.get("/admin?page=2")
+    assert "Précédentes" in second.text and "Suivantes" not in second.text
+    assert "job-20: needs review" in second.text
+
+
 def test_api_snapshot(client):
     stored = json.loads((Path(__file__).resolve().parents[1] / "docs/openapi.json").read_text())
     assert client.get("/api/openapi.json").json() == stored

@@ -131,6 +131,27 @@ def test_smtp_tls_once_only_and_redacts_sensitive_error_details(local_engine, sm
         assert state.value["stage"] == ("uncertain" if lost else "smtp_accepted")
 
 
+def test_email_carries_specific_safe_details(local_engine, smtp):
+    server, settings, context = smtp
+    settings.public_origin = "https://studio.technoinno.live"
+    sessions = make_sessions(local_engine)
+    with sessions.begin() as db:
+        db.add(
+            Alert(
+                dedupe_key="budget:job-42",
+                kind="budget_exhausted",
+                message="Job job-42 stopped before paid submission: budget unavailable.",
+            )
+        )
+    deliver(settings, local_engine, ssl_context=context)
+    body = server.messages[0]
+    assert b"budget_exhausted" in body
+    assert b"Job job-42 stopped before paid submission" in body
+    assert b"https://studio.technoinno.live/api/jobs/job-42" in body
+    assert b"https://studio.technoinno.live/api/alerts" in body
+    assert b"https://studio.technoinno.live/admin" in body
+
+
 def test_email_disabled_does_not_open_a_connection_or_capture_intent(local_engine, smtp):
     server, settings, context = smtp
     settings.alert_email_enabled = False
@@ -138,6 +159,25 @@ def test_email_disabled_does_not_open_a_connection_or_capture_intent(local_engin
     assert server.messages == []
     with make_sessions(local_engine)() as db:
         assert db.scalar(select(SystemSetting)) is None
+
+
+def test_job_id_extracts_from_dedupe_keys_and_message():
+    from types import SimpleNamespace
+
+    from tsu.notifications import job_id
+
+    production = SimpleNamespace(
+        dedupe_key="production:abc-uuid-1234:awaiting_owner_review", message="x"
+    )
+    assert job_id(production) == "abc-uuid-1234"
+    budget = SimpleNamespace(dedupe_key="budget:job-42", message="Job job-42 stopped")
+    assert job_id(budget) == "job-42"
+    from_message = SimpleNamespace(
+        dedupe_key="problem", message="Production abc-def-1234: local_edit"
+    )
+    assert job_id(from_message) == "abc-def-1234"
+    none = SimpleNamespace(dedupe_key="overrun:op", message="Cost exceeded its reservation")
+    assert job_id(none) is None
 
 
 def test_recurring_launch_requires_backup_and_verified_outbound_alerts():

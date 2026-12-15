@@ -3,16 +3,54 @@
 import argparse
 import hashlib
 import json
+import re
 import smtplib
 import ssl
 from email.message import EmailMessage
 from email.utils import format_datetime
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 
 from tsu.config import Settings
 from tsu.db import make_engine, make_sessions
 from tsu.models import Alert, SystemSetting, utcnow
+
+# Shared with the admin page so the studio and the emails use the same wording.
+KIND_LABELS = {
+    "notification_test": (
+        "Message d’essai : la liaison d’alerte du studio est en cours de vérification."
+    ),
+    "cost_reconciliation": "Une dépense doit être rapprochée.",
+    "budget_blocked": "Le budget disponible ne permet pas de poursuivre.",
+    "budget_exhausted": "Le budget disponible ne permet pas de poursuivre.",
+    "cost_overrun": "La production est arrêtée après un dépassement de coût.",
+    "awaiting_local_edit": "Une vidéo attend une correction au montage.",
+    "awaiting_owner_review": "Une vidéo attend votre avis.",
+    "awaiting_publication_authorization": (
+        "Une vidéo terminée attend votre autorisation de publication."
+    ),
+    "rejected": "Une vidéo générée n’a pas passé le contrôle de qualité.",
+}
+
+KIND_SUBJECTS = {
+    "notification_test": "message d’essai de la liaison d’alerte",
+    "cost_reconciliation": "une dépense à rapprocher",
+    "budget_blocked": "budget insuffisant : production en pause",
+    "budget_exhausted": "budget insuffisant : production en pause",
+    "cost_overrun": "dépassement de coût : production arrêtée",
+    "awaiting_local_edit": "une vidéo attend une correction au montage",
+    "awaiting_owner_review": "une vidéo attend votre avis",
+    "awaiting_publication_authorization": "publication en attente de votre autorisation",
+    "rejected": "une vidéo n’a pas passé le contrôle qualité",
+}
+
+# Alert messages on these kinds are studio-authored text (no provider body, no
+# prompt, no credential). Other kinds may embed provider detail and stay in the
+# studio only: the email never carries a raw provider error or a secret.
+SAFE_MESSAGE_KINDS = set(KIND_LABELS) - {"notification_test"}
+
+_JOB_IN_MESSAGE = re.compile(r"(?:Production|Job) ([\w-]{8,64})[:\s]")
 
 
 def readiness(settings):
@@ -33,31 +71,67 @@ def readiness(settings):
     }
 
 
+def origin(settings):
+    return settings.public_origin.rstrip("/") or "https://studio.technoinno.live"
+
+
+def job_id(alert):
+    if alert.dedupe_key.startswith("budget:"):
+        return alert.dedupe_key.split(":", 1)[1][:64] or None
+    if alert.dedupe_key.startswith("production:"):
+        # dedupe key format is production:{job_id}:{status}
+        return alert.dedupe_key.split(":", 2)[1][:64] or None
+    match = _JOB_IN_MESSAGE.search(alert.message)
+    return match.group(1) if match else None
+
+
+def local_timestamp(settings, moment):
+    return moment.astimezone(ZoneInfo(settings.tz)).strftime("%Y-%m-%d %H:%M")
+
+
 def message(settings, alert):
     output = EmailMessage()
-    output["Subject"] = "TechnoInno Studio : une vérification est nécessaire"
+    label = KIND_LABELS.get(alert.kind, "Une opération du studio nécessite votre attention.")
+    output["Subject"] = "TechnoInno Studio : " + KIND_SUBJECTS.get(
+        alert.kind, "une vérification est nécessaire"
+    )
     output["From"] = settings.smtp_from
     output["To"] = settings.alert_email_to
     output["Date"] = format_datetime(utcnow())
     output["Message-ID"] = f"<tsu-alert-{alert.id}@studio.technoinno.live>"
     # Never include provider errors, prompts, credentials or user-supplied message text.
-    labels = {
-        "notification_test": (
-            "Message d’essai : la liaison d’alerte du studio est en cours de vérification."
-        ),
-        "cost_reconciliation": "Une dépense doit être rapprochée.",
-        "budget_blocked": "Le budget disponible ne permet pas de poursuivre.",
-        "cost_overrun": "La production est arrêtée après un dépassement de coût.",
-        "awaiting_local_edit": "Une vidéo attend une correction au montage.",
-        "awaiting_owner_review": "Une vidéo attend votre avis.",
-    }
-    output.set_content(
-        "Bonjour,\n\n"
-        + labels.get(alert.kind, "Une opération du studio nécessite votre attention.")
-        + "\n\n"
-        "Consultez les détails dans votre studio :\nhttps://studio.technoinno.live/admin\n\n"
-        "Aucune nouvelle génération payante n’est lancée par cette notification.\n"
-    )
+    base = settings.public_origin.rstrip("/") or "https://studio.technoinno.live"
+    lines = [
+        "Bonjour,",
+        "",
+        label,
+        "",
+        f"Type d’alerte : {alert.kind}",
+        f"Alerte enregistrée le {local_timestamp(settings, alert.created_at)} ({settings.tz}).",
+    ]
+    if alert.kind in SAFE_MESSAGE_KINDS:
+        lines += ["", f"Détail : {alert.message}"]
+    else:
+        lines += [
+            "",
+            "La cause technique complète reste visible dans le studio : par prudence, "
+            "le courriel n’emporte jamais une erreur brute ni un secret.",
+        ]
+    job = job_id(alert)
+    if job:
+        lines += [
+            "",
+            f"Travail concerné : {job}",
+            f"Voir ce travail : {base}/api/jobs/{job}",
+        ]
+    lines += [
+        "",
+        f"Toutes les alertes en cours : {base}/api/alerts",
+        f"Studio : {base}/admin",
+        "",
+        "Aucune nouvelle génération payante n’est lancée par cette notification.",
+    ]
+    output.set_content("\n".join(lines) + "\n")
     return output
 
 

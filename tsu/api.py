@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 from html import escape
 from pathlib import Path
 from typing import Annotated, Literal
+from zoneinfo import ZoneInfo
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.exception_handlers import http_exception_handler
@@ -23,6 +24,7 @@ from tsu.db import make_engine, make_sessions
 from tsu.jobs import IdempotencyConflict, create_job
 from tsu.models import Alert, BudgetGuard, ProductionJob, TrendCandidate, TrendReport
 from tsu.native_profile import native_profile
+from tsu.notifications import KIND_LABELS, job_id
 from tsu.security import OwnerAccess, OwnerIdentity
 from tsu.workflow import ProductionInput, enqueue, readiness
 from tsu.youtube_auth import YouTubeConnections
@@ -402,12 +404,35 @@ def create_app(
         decide_candidate(candidate_id, "rejected")
         return RedirectResponse("/admin", status_code=303)
 
+    def resolve_alert(alert_id: str) -> dict:
+        with sessions.begin() as session:
+            alert = session.get(Alert, alert_id)
+            if alert is None:
+                raise HTTPException(404, "Alert not found")
+            alert.resolved = True
+            return {"id": alert.id, "kind": alert.kind, "resolved": True}
+
+    @app.post("/api/alerts/{alert_id}/resolve", dependencies=protected)
+    def resolve_alert_api(alert_id: str):
+        return resolve_alert(alert_id)
+
+    @app.post("/alerts/{alert_id}/resolve", include_in_schema=False)
+    async def resolve_alert_browser(
+        alert_id: str, owner: Annotated[OwnerIdentity, Depends(require_admin)]
+    ):
+        # OwnerAccess validates the form CSRF token on this form-encoded POST.
+        resolve_alert(alert_id)
+        return RedirectResponse("/admin", status_code=303)
+
     @app.get("/api/openapi.json", dependencies=protected, include_in_schema=False)
     def openapi():
         return app.openapi()
 
     @app.get("/admin", dependencies=protected, response_class=HTMLResponse)
-    def admin(owner: Annotated[OwnerIdentity, Depends(require_admin)]):
+    def admin(
+        owner: Annotated[OwnerIdentity, Depends(require_admin)],
+        page: int = Query(default=1, ge=1),
+    ):
         data = overview_data()
         template = Path(__file__).with_name("admin.html").read_text()
         jobs = "".join(f"<li>{escape(k)}: {v}</li>" for k, v in data["jobs"].items())
@@ -498,6 +523,84 @@ def create_app(
             )
             or "<li>Aucun candidat en attente.</li>"
         )
+        page_size = 20
+        with sessions() as session:
+            total_unresolved = session.scalar(
+                select(func.count()).select_from(Alert).where(Alert.resolved.is_(False))
+            )
+            unresolved = session.scalars(
+                select(Alert)
+                .where(Alert.resolved.is_(False))
+                .order_by(Alert.created_at.desc())
+                .offset((page - 1) * page_size)
+                .limit(page_size)
+            ).all()
+        last_page = max(1, -(-int(total_unresolved or 0) // page_size))
+        pager = ""
+        if last_page > 1:
+            previous = (
+                f'<a href="/admin?page={page - 1}">Précédentes</a> · ' if page > 1 else ""
+            )
+            following = (
+                f' · <a href="/admin?page={page + 1}">Suivantes</a>' if page < last_page else ""
+            )
+            pager = (
+                f'<p>Page {min(page, last_page)} sur {last_page} · {previous}'
+                f"Alertes les plus récentes d’abord{following}</p>"
+            )
+        local_zone = ZoneInfo(settings.tz)
+        alert_jobs = [job for alert in unresolved if (job := job_id(alert))]
+        video_by_job = {}
+        if alert_jobs:
+            with sessions() as session:
+                for job in session.scalars(
+                    select(ProductionJob).where(ProductionJob.id.in_(alert_jobs))
+                ):
+                    result = job.payload.get("publication_result")
+                    if isinstance(result, dict) and result.get("video_id"):
+                        video_by_job[job.id] = str(result["video_id"])
+        shorts_url = (
+            f"https://studio.youtube.com/channel/{settings.youtube_channel_id}/videos/short"
+            if settings.youtube_channel_id
+            else None
+        )
+
+        def work_link(alert):
+            linked_job = job_id(alert)
+            video = video_by_job.get(linked_job) if linked_job else None
+            if video:
+                return (
+                    f'<a href="https://studio.youtube.com/video/{escape(video)}/edit" '
+                    f'title="{escape(video)}" target="_blank" rel="noreferrer">'
+                    "Ouvrir la vidéo</a>"
+                )
+            if shorts_url:
+                return (
+                    f'<a href="{escape(shorts_url)}" target="_blank" rel="noreferrer">'
+                    "Chaîne · Shorts</a>"
+                )
+            return "—"
+
+        def alert_row(alert):
+            action = (
+                f'<form action="/alerts/{escape(alert.id)}/resolve" method="post">'
+                f'<input type="hidden" name="csrf" value="{escape(owner.csrf)}">'
+                '<button type="submit">Marquer traitée</button></form>'
+            )
+            return (
+                "<tr>"
+                f"<td>{alert.created_at.astimezone(local_zone).strftime('%Y-%m-%d %H:%M')}</td>"
+                f"<td><strong>{escape(KIND_LABELS.get(alert.kind, alert.kind))}</strong><br>"
+                f"<small>{escape(alert.kind)}</small></td>"
+                f"<td>{escape(alert.message)}</td>"
+                f"<td>{work_link(alert)}</td>"
+                f"<td>{action}</td>"
+                "</tr>"
+            )
+
+        alert_rows = "".join(alert_row(alert) for alert in unresolved) or (
+            '<tr><td colspan="5">Aucune alerte en cours.</td></tr>'
+        )
         return HTMLResponse(
             template.replace("{{jobs}}", jobs or "<li>No jobs yet</li>")
             .replace(
@@ -507,6 +610,8 @@ def create_app(
             .replace("{{daily}}", data["daily_cap_usd"])
             .replace("{{monthly}}", data["monthly_cap_usd"])
             .replace("{{alerts}}", str(data["unresolved_alerts"]))
+            .replace("{{alert_rows}}", alert_rows)
+            .replace("{{alert_pager}}", pager)
             .replace("{{youtube_status}}", status)
             .replace("{{youtube_upload_status}}", upload_message)
             .replace("{{youtube_languages}}", translations)
