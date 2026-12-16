@@ -20,14 +20,31 @@ Remaining owner steps:
    le scope `video.publish` (+ `video.upload` seulement si le repli brouillon inbox
    est voulu) et ajouter le compte TikTok privé de test au sandbox.
 2. ~~`.env` (local + VPS) : clés copiées, `TIKTOK_HANDLE=@technoinno`, drapeaux `false`~~ fait (2026-12-16).
+
+### Scopes — decided 2026-12-16 (portal forces all three)
+
+The portal adds scopes from product options and they cannot be unchecked: Login Kit
+always adds `user.info.basic`, Content Posting API always adds `video.upload`, and
+`video.publish` follows from the "Direct Post" option (which TechnoInno uses — keep it
+checked). Every selected scope must therefore be demonstrated in the demo video, so
+the studio now implements all three: user info display (name + avatar at connection,
+stored encrypted), Direct Post (`video.publish`), and inbox drafts (`video.upload`,
+`POST /v2/post/publish/inbox/video/init/`, per-job mode via
+`POST /api/tiktok/jobs/{id}` with `"mode": "inbox"`).
+
+Submission text for "Required information for app submission" (985 chars, full copy in
+ignored `.runtime/tiktok-submission.txt`):
 3. In the control room: "Connect TikTok" (owner consent, PKCE, encrypted grant bound to
-   `TIKTOK_HANDLE`). Then create one production job and let it publish to YouTube;
-   TikTok follows with a private `SELF_ONLY` post once the flag is true.
+   `TIKTOK_HANDLE` — the studio then shows the account's display name and avatar).
+   Then create one production job and let it publish to YouTube;
+   TikTok follows with a private `SELF_ONLY` post once the flag is true. The owner can
+   also send any job's video as an inbox draft via the per-job endpoint.
 4. Record the sandbox demo video (end-to-end, ~60-90 s, showing
-   `studio.technoinno.live`, creator info, privacy selector, toggles), set
-   `PUBLIC_INFORMATION_APPROVED=true` after updating `/privacy` and `/terms` for TikTok,
-   then submit the app for review. Public posting (`PUBLIC_TO_EVERYONE`) stays off
-   until TikTok approves.
+   `studio.technoinno.live`, connected account name/avatar, the Direct Post
+   confirmation screen with privacy selector and toggles, and the inbox draft flow),
+   set `PUBLIC_INFORMATION_APPROVED=true` after updating `/privacy` and `/terms` for
+   TikTok, then submit the app for review. Public posting (`PUBLIC_TO_EVERYONE`) stays
+   off until TikTok approves.
 
 ## Deploy the trend-scout content engine — 2026-12-02 — DONE
 

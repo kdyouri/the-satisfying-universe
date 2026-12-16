@@ -50,6 +50,7 @@ class PublicationInput(StrictModel):
 
 class TikTokPostInput(StrictModel):
     confirm_tiktok_post: Literal[True]
+    mode: Literal["direct", "inbox"] = "direct"
 
 
 def job_view(job: ProductionJob) -> dict:
@@ -211,7 +212,7 @@ def create_app(
         assert body.confirm_publication
         return publication_call("publish")
 
-    def tiktok_job_service(job_id):
+    def tiktok_job_service(job_id, mode="direct"):
         from tsu.models import Video, VideoGeneration
 
         with sessions() as session:
@@ -224,7 +225,11 @@ def create_app(
             raise HTTPException(404, "No production video exists for this job")
         try:
             return TikTokJob(
-                settings, engine, job_id, {"video_id": video.id, "sha256": video.sha256}
+                settings,
+                engine,
+                job_id,
+                {"video_id": video.id, "sha256": video.sha256},
+                draft=mode == "inbox",
             )
         except TikTokUploadError as error:
             raise HTTPException(409, str(error)) from None
@@ -245,6 +250,7 @@ def create_app(
             return {
                 "caption": service.caption,
                 "privacy_level": service.privacy_level,
+                "mode": "inbox" if service.draft else "direct",
                 "target": service.target,
                 **service.snapshot(),
             }
@@ -254,7 +260,7 @@ def create_app(
     @app.post("/api/tiktok/jobs/{job_id}", dependencies=protected)
     def tiktok_job_post(job_id: str, body: TikTokPostInput, response: Response):
         assert body.confirm_tiktok_post
-        service = tiktok_job_service(job_id)
+        service = tiktok_job_service(job_id, mode=body.mode)
         try:
             result = service.publish()
             response.status_code = 202 if result["status"] == "processing_private" else 200

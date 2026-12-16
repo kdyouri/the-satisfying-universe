@@ -99,12 +99,14 @@ class FakeTikTokHTTP(TikTokHTTP):
                 status="http://127.0.0.1/v2/post/publish/status/fetch/",
                 token="http://127.0.0.1/v2/oauth/token/",
                 creator_info="http://127.0.0.1/v2/post/publish/creator_info/query/",
+                inbox_init="http://127.0.0.1/v2/post/publish/inbox/video/init/",
             ),
             timeout=(1, 1),
             chunk_size=chunk_size,
         )
         self.mode = mode
         self.init_calls = 0
+        self.inbox_calls = 0
         self.chunks = []
         self.status_calls = 0
         self.refresh_calls = 0
@@ -135,6 +137,18 @@ class FakeTikTokHTTP(TikTokHTTP):
                     "error": {"code": "ok", "message": ""},
                 },
             )
+        if url.endswith("/inbox/video/init/"):
+            self.inbox_calls += 1
+            return FakeResponse(
+                200,
+                {
+                    "data": {
+                        "publish_id": "v_pub_inbox-01",
+                        "upload_url": "http://127.0.0.1/video/?upload_id=9&upload_token=x",
+                    },
+                    "error": {"code": "ok", "message": ""},
+                },
+            )
         if url.endswith("/video/init/"):
             self.init_calls += 1
             if self.mode == "init_error":
@@ -159,6 +173,7 @@ class FakeTikTokHTTP(TikTokHTTP):
                 "processing": "PROCESSING_UPLOAD" if self.status_calls == 1 else "PUBLISHED",
                 "failed": "FAILED",
                 "missing": "PUBLISH_TASK_NOT_FOUND",
+                "draft": "SEND_TO_INBOX",
             }[self.mode]
             body = {"data": {"status": state}, "error": {"code": "ok", "message": ""}}
             if state == "PUBLISHED":
@@ -167,13 +182,14 @@ class FakeTikTokHTTP(TikTokHTTP):
         raise AssertionError(f"Unexpected simulated request {method} {url}")
 
 
-def job_service(settings, engine, job, video, http=None):
+def job_service(settings, engine, job, video, http=None, draft=False):
     return TikTokJob(
         settings,
         engine,
         job.id,
         {"video_id": video.id, "sha256": video.sha256},
         http=http,
+        draft=draft,
     )
 
 
@@ -312,6 +328,18 @@ def test_plan_builds_chunked_source_info(tmp_path):
     assert plan["post_info"]["privacy_level"] == "SELF_ONLY"
     assert plan["post_info"]["is_aigc"] is True
     assert plan["caption"] == "A calming golden spiral."
+    assert plan["mode"] == "direct"
+
+
+def test_plan_draft_mode_omits_caption_and_uses_inbox(tmp_path):
+    settings = configured()
+    asset, _ = asset_bytes(tmp_path)
+    http = FakeTikTokHTTP()
+    publisher = TikTokDirectPost(settings, object(), asset, "", http, draft=True)
+    plan = publisher.plan()
+    assert plan["mode"] == "inbox"
+    assert plan["post_info"] is None
+    assert plan["caption"] == ""
 
 
 def test_tiktok_job_requires_connected_account(local_engine, tmp_path):
@@ -360,6 +388,34 @@ def test_tiktok_job_pins_saved_caption_and_privacy(local_engine, tmp_path):
     service = job_service(settings, local_engine, job, video)
     assert service.caption == "Pinned caption."
     assert service.privacy_level == "SELF_ONLY"
+    assert service.draft is False
+    service.close()
+
+
+def test_tiktok_job_pins_saved_inbox_mode(local_engine, tmp_path):
+    settings = configured(tiktok_publishing_authorized=True, data_root=tmp_path)
+    with make_sessions(local_engine).begin() as db:
+        job, video, _ = seed_job(db, tmp_path)
+        db.add(
+            SystemSetting(
+                key="tiktok:job:" + job.id,
+                value={
+                    "plan": {
+                        "mode": "inbox",
+                        "caption": "",
+                        "privacy_level": "SELF_ONLY",
+                        "asset_sha256": "0" * 64,
+                        "bytes": 1,
+                        "duration_seconds": 15.0,
+                        "chunk_size": 1,
+                        "total_chunk_count": 1,
+                        "post_info": None,
+                    }
+                },
+            )
+        )
+    service = job_service(settings, local_engine, job, video)
+    assert service.draft is True
     service.close()
 
 
@@ -385,9 +441,23 @@ def test_api_job_view_and_sqlite_post_guard(local_engine, tmp_path):
         body = view.json()
         assert EN_TITLE in body["caption"]
         assert body["privacy_level"] == "SELF_ONLY"
+        assert body["mode"] == "direct"
         assert body["status"] == "not_uploaded"
         blocked = client.post(f"/api/tiktok/jobs/{job.id}", json={"confirm_tiktok_post": True})
         assert blocked.status_code == 409
+        assert (
+            client.post(
+                f"/api/tiktok/jobs/{job.id}",
+                json={"confirm_tiktok_post": True, "mode": "inbox"},
+            ).status_code
+            == 409
+        )
+        assert (
+            client.post(
+                f"/api/tiktok/jobs/{job.id}", json={"confirm_tiktok_post": True, "mode": "weird"}
+            ).status_code
+            == 422
+        )
         assert client.post(f"/api/tiktok/jobs/{job.id}", json={}).status_code == 422
         assert client.get("/api/tiktok/jobs/unknown-job").status_code == 404
 
@@ -425,7 +495,7 @@ def test_workflow_tiktok_failure_records_alert_without_failing_job(local_engine,
         assert job.status != "cancelled"
 
 
-def build_pg_fixture(pg_sessions, postgres_engine, tmp_path, settings, mode="success"):
+def build_pg_fixture(pg_sessions, postgres_engine, tmp_path, settings, mode="success", draft=False):
     cipher = Fernet(settings.token_encryption_key.get_secret_value().encode())
     with pg_sessions.begin() as db:
         job, video, digest = seed_job(db, tmp_path)
@@ -439,6 +509,7 @@ def build_pg_fixture(pg_sessions, postgres_engine, tmp_path, settings, mode="suc
             job.id,
             {"video_id": video.id, "sha256": digest},
             http=http,
+            draft=draft,
         )
 
     return job, video, factory
@@ -538,6 +609,34 @@ def test_incomplete_saved_state_requires_owner_attention(
     with pytest.raises(UploadError, match="incomplete"):
         service.publish()
     service.close()
+
+
+@pytest.mark.postgres
+def test_full_inbox_draft_flow(pg_sessions, postgres_engine, tmp_path):
+    settings = configured(tiktok_publishing_authorized=True, data_root=tmp_path)
+    _, _, factory = build_pg_fixture(
+        pg_sessions, postgres_engine, tmp_path, settings, mode="draft", draft=True
+    )
+    service = factory()
+    result = service.publish()
+    service.close()
+    assert result["status"] == "sent_to_inbox"
+    assert result["mode"] == "inbox"
+    assert result["publish_id"] == "v_pub_inbox-01"
+    assert "caption_weighted_length" not in result
+    with make_sessions(postgres_engine)() as db:
+        publication = db.scalar(select(Publication))
+        assert publication.status == "sent_to_inbox"
+        assert publication.url is None
+        assert publication.published_at is None
+        assert publication.upload_session_reference is None
+        state = db.get(SystemSetting, "tiktok:job:" + _job_id(db, publication.video_id))
+        assert state.value["verified"]["tiktok_status"] == "SEND_TO_INBOX"
+
+
+def _job_id(db, video_id):
+    generation_id = db.scalar(select(Video.generation_id).where(Video.id == video_id))
+    return db.scalar(select(VideoGeneration.job_id).where(VideoGeneration.id == generation_id))
 
 
 @pytest.mark.postgres

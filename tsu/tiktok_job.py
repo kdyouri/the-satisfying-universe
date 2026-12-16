@@ -52,8 +52,8 @@ def tiktok_caption(localizations, hashtags):
 class TikTokJob(TikTokDirectPost):
     owner_fallback = False
 
-    def __init__(self, settings, engine, job_id, result, http=None):
-        super().__init__(settings, engine, asset=None, caption=None, http=http)
+    def __init__(self, settings, engine, job_id, result, http=None, draft=False):
+        super().__init__(settings, engine, asset=None, caption=None, http=http, draft=draft)
         self.job_id, self.video_id = job_id, result["video_id"]
         self.operation_key = "tiktok:job:" + job_id
         with self.sessions() as db:
@@ -91,6 +91,8 @@ class TikTokJob(TikTokDirectPost):
                 pinned = state.value["plan"]
                 self.caption = pinned["caption"]
                 self.privacy_level = pinned["privacy_level"]
+                if pinned.get("mode"):
+                    self.draft = pinned["mode"] == "inbox"
 
     def approved(self):
         if not self.settings.tiktok_publishing_authorized:
@@ -161,10 +163,13 @@ class TikTokJob(TikTokDirectPost):
                 publication = db.get(Publication, result["publication_id"])
                 if self.target == "public":
                     publication.published_at = publication.published_at or utcnow()
-        return {
+        summary = {
             **result,
             "platform": "tiktok",
+            "mode": "inbox" if self.draft else "direct",
             "privacy_level": self.privacy_level,
             "handle": self.settings.tiktok_handle,
-            "caption_weighted_length": weighted_length(self.caption),
         }
+        if not self.draft:
+            summary["caption_weighted_length"] = weighted_length(self.caption)
+        return summary

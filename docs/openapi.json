@@ -901,6 +901,15 @@
             "type": "boolean",
             "const": true,
             "title": "Confirm Tiktok Post"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "direct",
+              "inbox"
+            ],
+            "title": "Mode",
+            "default": "direct"
           }
         },
         "additionalProperties": false,

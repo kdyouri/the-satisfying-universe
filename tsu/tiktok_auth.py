@@ -33,6 +33,8 @@ class CreatorGrant:
     handle: str
     credentials_json: str
     scopes: list[str]
+    display_name: str = ""
+    avatar_url: str = ""
 
 
 @dataclass(frozen=True)
@@ -42,6 +44,9 @@ class TikTokEndpoints:
     authorize: str = "https://www.tiktok.com/v2/auth/authorize/"
     token: str = "https://open.tiktokapis.com/v2/oauth/token/"
     creator_info: str = "https://open.tiktokapis.com/v2/post/publish/creator_info/query/"
+    user_info: str = (
+        "https://open.tiktokapis.com/v2/user/info/?fields=open_id,display_name,avatar_url"
+    )
 
 
 def _official_or_loopback(value, allowed_hosts):
@@ -64,6 +69,7 @@ class TikTokClient:
             self.endpoints.authorize,
             self.endpoints.token,
             self.endpoints.creator_info,
+            self.endpoints.user_info,
         ):
             _official_or_loopback(
                 endpoint, {"www.tiktok.com", "open.tiktokapis.com", "tiktokapis.com"}
@@ -151,6 +157,23 @@ class TikTokClient:
             )
         return data
 
+    def user_info(self, token: str) -> dict:
+        try:
+            response = requests.get(
+                self.endpoints.user_info,
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=self.http_timeout,
+                allow_redirects=False,
+            )
+            response.raise_for_status()
+            payload = response.json()
+        except Exception:
+            # The display profile is helpful but never blocks a valid connection.
+            return {}
+        data = payload.get("data") if isinstance(payload, dict) else None
+        user = data.get("user") if isinstance(data, dict) else None
+        return user if isinstance(user, dict) else {}
+
     def exchange(
         self, code: str, redirect_uri: str, verifier: str, expected_handle: str
     ) -> CreatorGrant:
@@ -174,6 +197,7 @@ class TikTokClient:
             raise TikTokConnectionError(
                 "The selected TikTok account is not the configured TechnoInno account."
             )
+        profile = self.user_info(token)
         credentials = {
             "access_token": token,
             "refresh_token": payload.get("refresh_token"),
@@ -183,12 +207,16 @@ class TikTokClient:
             "token_type": payload.get("token_type") or "Bearer",
             "client_key": self.settings.tiktok_client_key.get_secret_value(),
             "obtained_at": utcnow().isoformat(),
+            "display_name": profile.get("display_name") or "",
+            "avatar_url": profile.get("avatar_url") or "",
         }
         return CreatorGrant(
             open_id=open_id,
             handle=handle,
             credentials_json=json.dumps(credentials),
             scopes=granted,
+            display_name=credentials["display_name"],
+            avatar_url=credentials["avatar_url"],
         )
 
 
@@ -319,10 +347,23 @@ class TikTokConnections:
             credential = session.get(OAuthCredential, matching.id) if matching else None
             connected = bool(credential)
             direct_post = connected and TIKTOK_PUBLISH_SCOPE in (matching.scopes or [])
+            profile = {}
+            if credential:
+                try:
+                    raw = json.loads(
+                        self.cipher().decrypt(credential.credentials_encrypted.encode())
+                    )
+                    profile = {
+                        "display_name": raw.get("display_name") or "",
+                        "avatar_url": raw.get("avatar_url") or "",
+                    }
+                except (InvalidToken, ValueError, KeyError):
+                    profile = {}
             return {
                 "connected": connected,
                 "expected_handle": self.settings.tiktok_handle,
                 "handle": matching.handle if matching else None,
+                **profile,
                 "direct_post_available": direct_post,
                 "publishing_enabled": self.settings.tiktok_publishing_authorized,
                 "reason": (

@@ -49,8 +49,12 @@ class FakeTikTok:
                     "refresh_token": "fake-refresh",
                     "open_id": "open-id-123",
                     "client_key": "fake-key",
+                    "display_name": "TechnoInno",
+                    "avatar_url": "https://p16-sign-va.tiktokcdn.com/avatar.jpg",
                 }
             ),
+            display_name="TechnoInno",
+            avatar_url="https://p16-sign-va.tiktokcdn.com/avatar.jpg",
         )
 
 
@@ -179,6 +183,8 @@ def test_connection_flow_stores_encrypted_tiktok_account(tiktok_app, local_engin
     assert status["connected"] is True
     assert status["handle"] == "technoinno"
     assert status["direct_post_available"] is True
+    assert status["display_name"] == "TechnoInno"
+    assert status["avatar_url"].endswith(".jpg")
 
 
 def test_connection_rejects_unexpected_creator_account(tiktok_app):
@@ -218,6 +224,44 @@ def test_connection_denial_and_state_reuse_are_refused(tiktok_app):
         "/auth/tiktok/callback", params={"state": fresh, "code": "valid-code"}
     )
     assert again.status_code == 400
+
+
+def test_user_info_parsing_and_non_failure(monkeypatch):
+    from tsu.tiktok_auth import requests as tiktok_requests
+
+    client = TikTokClient(configured())
+
+    class FakeReply:
+        def __init__(self, payload):
+            self.payload = payload
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self.payload
+
+    def ok(*args, **kwargs):
+        return FakeReply(
+            {
+                "data": {
+                    "user": {
+                        "open_id": "open-id-123",
+                        "display_name": "TechnoInno",
+                        "avatar_url": "https://p16-sign-va.tiktokcdn.com/avatar.jpg",
+                    }
+                },
+                "error": {"code": "ok"},
+            }
+        )
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("network down")
+
+    monkeypatch.setattr(tiktok_requests, "get", ok)
+    assert client.user_info("token")["display_name"] == "TechnoInno"
+    monkeypatch.setattr(tiktok_requests, "get", broken)
+    assert client.user_info("token") == {}
 
 
 def test_tiktok_start_requires_owner_and_configuration(tiktok_app):

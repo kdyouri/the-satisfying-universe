@@ -43,13 +43,14 @@ class TikTokEndpoints:
     status: str = "https://open.tiktokapis.com/v2/post/publish/status/fetch/"
     token: str = "https://open.tiktokapis.com/v2/oauth/token/"
     creator_info: str = "https://open.tiktokapis.com/v2/post/publish/creator_info/query/"
+    inbox_init: str = "https://open.tiktokapis.com/v2/post/publish/inbox/video/init/"
 
 
 class TikTokHTTP:
     def __init__(self, endpoints=None, timeout=(10, 120), chunk_size=CHUNK):
         self.endpoints = endpoints or TikTokEndpoints()
         defaults = TikTokEndpoints()
-        for name in ("init", "status", "token", "creator_info"):
+        for name in ("init", "status", "token", "creator_info", "inbox_init"):
             value = getattr(self.endpoints, name)
             parsed = urlsplit(value)
             if value != getattr(defaults, name) and not (
@@ -138,12 +139,13 @@ class TikTokDirectPost:
 
     privacy_level = "SELF_ONLY"
 
-    def __init__(self, settings, engine, asset, caption, http=None):
+    def __init__(self, settings, engine, asset, caption, http=None, draft=False):
         self.settings, self.engine = settings, engine
         self.sessions = make_sessions(engine)
         self.http = http or TikTokHTTP()
         self.asset = asset
         self.caption = caption
+        self.draft = draft
         self.video_id = None
         self.operation_key = None
         self.native_seconds = None
@@ -169,7 +171,12 @@ class TikTokDirectPost:
     def plan(self):
         if not self.asset.is_file() or not 0 < self.asset.stat().st_size <= 2 * 1024 * 1024 * 1024:
             raise UploadError("The approved video is missing or exceeds the TikTok size limit")
-        if not 1 <= weighted_length(self.caption) <= MAX_TITLE_WEIGHT:
+        if self.draft:
+            # An inbox draft is finished inside TikTok: no caption or privacy is sent.
+            caption = ""
+        elif 1 <= weighted_length(self.caption) <= MAX_TITLE_WEIGHT:
+            caption = self.caption
+        else:
             raise UploadError("The TikTok caption is empty or exceeds the platform limit")
         try:
             self.technical = self.inspect_asset()
@@ -185,10 +192,11 @@ class TikTokDirectPost:
         size = self.asset.stat().st_size
         chunk = min(self.http.chunk_size, size)
         return {
+            "mode": "inbox" if self.draft else "direct",
             "asset_sha256": digest,
             "bytes": size,
             "duration_seconds": duration,
-            "caption": self.caption,
+            "caption": caption,
             "privacy_level": self.privacy_level,
             "chunk_size": chunk,
             "total_chunk_count": (size + chunk - 1) // chunk,
@@ -196,6 +204,8 @@ class TikTokDirectPost:
         }
 
     def post_info(self):
+        if self.draft:
+            return None
         return {
             "title": self.caption,
             "privacy_level": self.privacy_level,
@@ -324,21 +334,20 @@ class TikTokDirectPost:
             }
 
     def init_post(self, plan):
-        data = self.http.data(
-            self.http.request(
-                "POST",
-                self.http.endpoints.init,
-                json={
-                    "post_info": plan["post_info"],
-                    "source_info": {
-                        "source": "FILE_UPLOAD",
-                        "video_size": plan["bytes"],
-                        "chunk_size": plan["chunk_size"],
-                        "total_chunk_count": plan["total_chunk_count"],
-                    },
-                },
-            )
-        )
+        source_info = {
+            "source": "FILE_UPLOAD",
+            "video_size": plan["bytes"],
+            "chunk_size": plan["chunk_size"],
+            "total_chunk_count": plan["total_chunk_count"],
+        }
+        if self.draft:
+            endpoint, body = self.http.endpoints.inbox_init, {"source_info": source_info}
+        else:
+            endpoint, body = self.http.endpoints.init, {
+                "post_info": plan["post_info"],
+                "source_info": source_info,
+            }
+        data = self.http.data(self.http.request("POST", endpoint, json=body))
         publish_id, upload_url = data.get("publish_id"), data.get("upload_url")
         if not isinstance(publish_id, str) or not 1 <= len(publish_id) <= 250:
             raise UploadError("TikTok did not return a usable publish ID; no upload started")
@@ -423,7 +432,7 @@ class TikTokDirectPost:
         with self.sessions.begin() as db:
             state = db.get(SystemSetting, self.operation_key, with_for_update=True)
             pub = db.get(Publication, state.value["publication_id"], with_for_update=True)
-            pub.status = "processing_private"
+            pub.status = "processing_inbox" if self.draft else "processing_private"
 
     def video_record(self, db, plan):
         video = db.get(Video, self.video_id)
@@ -446,6 +455,29 @@ class TikTokDirectPost:
             )
         )
         remote_state = (data.get("status") or "").strip().upper()
+        if self.draft:
+            # An inbox draft is finished inside TikTok; no public post is created here.
+            if remote_state not in ("", "PROCESSING_UPLOAD", "PROCESSING_FEED", "SEND_TO_INBOX"):
+                raise UploadError("Unexpected TikTok draft state; owner attention required")
+            if remote_state != "SEND_TO_INBOX":
+                return current
+            with self.sessions.begin() as db:
+                state = db.get(SystemSetting, self.operation_key)
+                state.value = {
+                    **state.value,
+                    "verified": {
+                        "tiktok_status": remote_state,
+                        "mode": "inbox",
+                        "creator": self.creator,
+                    },
+                }
+                pub = db.get(Publication, state.value["publication_id"])
+                pub.status, pub.last_error, pub.upload_session_reference = (
+                    "sent_to_inbox",
+                    None,
+                    None,
+                )
+            return self.snapshot()
         post_id = data.get("publically_available_post_id") or data.get(
             "publicly_available_post_id"
         )
@@ -494,9 +526,12 @@ class TikTokDirectPost:
             if db.get(Video, self.video_id) is None:
                 raise UploadError("Unknown production video")
         current = self.reconcile() if self.snapshot().get("publish_id") else self.upload()
-        if current["status"] in {"processing_private", "uploaded_unverified"}:
+        if current["status"] in {"processing_private", "processing_inbox", "uploaded_unverified"}:
             return current
-        if current["status"] not in {"processed_private", "processed_public"}:
+        expected_terminal = {"processed_private", "processed_public"}
+        if self.draft:
+            expected_terminal.add("sent_to_inbox")
+        if current["status"] not in expected_terminal:
             raise UploadError("The TikTok post did not complete successfully")
         with self.sessions.begin() as db:
             publication = db.get(Publication, current["publication_id"])
