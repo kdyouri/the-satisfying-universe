@@ -50,6 +50,11 @@ class Settings(BaseSettings):
     youtube_handle: str = "@techno-inno"
     trend_auto_approve: bool = False
     token_encryption_key: SecretStr = SecretStr("")
+    tiktok_client_key: SecretStr = SecretStr("")
+    tiktok_client_secret: SecretStr = SecretStr("")
+    tiktok_handle: str = ""
+    tiktok_publishing_authorized: bool = False
+    tiktok_long_lived_grant_confirmed: bool = False
 
     @field_validator("alert_email_to", "smtp_from")
     @classmethod
@@ -132,6 +137,15 @@ class Settings(BaseSettings):
                 )
             ),
             "instagram": "paused by owner",
-            "tiktok": "paused by owner",
+            "tiktok_oauth_configured": all(
+                (
+                    self.public_origin,
+                    self.tiktok_client_key.get_secret_value(),
+                    self.tiktok_client_secret.get_secret_value(),
+                    self.tiktok_handle,
+                    self.token_encryption_key.get_secret_value(),
+                )
+            ),
+            "tiktok_publishing_available": self.tiktok_publishing_authorized,
             "production_profile": native_profile(),
         }

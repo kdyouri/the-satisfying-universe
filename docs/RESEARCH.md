@@ -52,6 +52,14 @@ Do not assume failed video jobs are free from text-token billing statements.
 |---|---|---|
 | YouTube | `videos.insert`, OAuth `youtube.upload`; use resumable upload and explicit private visibility during validation | Brand Google identity/channel and OAuth configuration required |
 | TikTok | Direct Post scope `video.publish`; creator-info and status polling, audited public posting, required per-post controls | Private internal uploader conflicts with intended use; unattended direct posting blocked |
+
+**Update 2026-12-16:** the owner requested TikTok publication and created the developer
+app plus sandbox. The platform adapter now implements the official Content Posting API
+with the same durable-intent patterns as YouTube (owner-authorized flag, pinned
+caption/privacy plan, idempotent reconcile, safe messages) and posts `SELF_ONLY`
+privately until the app audit approves public direct posting. The pre-post confirmation
+surface (creator info, privacy selector, toggles) is required by the audit and remains
+on the owner path; no consent bypass exists.
 | Instagram | Meta's official collection verifies Professional accounts, a Facebook Login/Page route, Reels containers and publish | Direct Instagram Login preferred provisionally; verify its app-specific access before implementing |
 
 YouTube's [current insert reference](https://developers.google.com/youtube/data/reference/rest/v3/videos/insert)
@@ -63,10 +71,13 @@ audit and OAuth consent verification are distinct. Explicitly set visibility and
 requires owner consent and refresh-token lifecycle management for unattended use.
 
 TikTok's [sharing guidelines](https://developers.tiktok.com/docs/en/content-sharing-guidelines)
-exclude owner/team-only uploader utilities, require an audit for public API posting,
-and require editable metadata, manual privacy selection, preview and express consent.
-Do not build a consent bypass. A manual export workflow is possible; an approved broader
-integration needs separate feasibility review. [Direct Post setup](https://developers.tiktok.com/docs/en/content-posting-api-get-started)
+restrict unaudited API clients to `SELF_ONLY` viewership with at most five posting users
+per 24 hours, and require an audit for public API posting. The audit expects a real
+website, privacy policy and terms, sandbox-recorded demo videos, and per-post controls
+(creator info display, privacy selection, duet/stitch/comment and branded-content
+toggles). Do not build a consent bypass. As of the 2026-12-16 update the studio
+implements Direct Post behind owner authorization for private validation and prepares
+the audited public path separately. [Direct Post setup](https://developers.tiktok.com/docs/en/content-posting-api-get-started)
 also requires a registered app, scopes and verified media URL ownership.
 
 Meta's [official collection](https://www.postman.com/meta/instagram/documentation/6yqw8pt/instagram-api)

@@ -87,9 +87,8 @@ def localized_metadata(translations, category_id="24", tags=None):
     }
 
 
-def discovery_metadata(translations, hashtags, category_id="24", tags=None):
-    """Small relevant subject/format block; no claim that tags guarantee distribution."""
-    standard = ["Satisfying", "Shorts", "TechnoInno"]
+def subject_hashtags(hashtags, standard=("Satisfying", "Shorts", "TechnoInno"), limit=2):
+    """Small relevant subject/format selection; no claim that tags guarantee distribution."""
     excluded = {x.casefold() for x in standard} | {"viral", "fyp", "trending", "foryou"}
     subject = []
     for value in hashtags:
@@ -99,8 +98,15 @@ def discovery_metadata(translations, hashtags, category_id="24", tags=None):
         if match and match[1].casefold() not in excluded:
             subject.append(match[1])
             excluded.add(match[1].casefold())
-        if len(subject) == 2:
+        if len(subject) == limit:
             break
+    return subject
+
+
+def discovery_metadata(translations, hashtags, category_id="24", tags=None):
+    """Small relevant subject/format block; no claim that tags guarantee distribution."""
+    standard = ["Satisfying", "Shorts", "TechnoInno"]
+    subject = subject_hashtags(hashtags, standard)
     chosen = [*subject, *standard]
     block = " ".join("#" + word for word in chosen)
     updated = deepcopy(translations)

@@ -386,9 +386,11 @@ class ProductionWorkflow:
                         job_id, "awaiting_processing", "YouTube is processing the video"
                     )
                 target = "published" if published["privacy"] == "public" else "completed_private"
+                tiktok = self.publish_tiktok(job_id, result, result["quality_pass"])
+                extra = {"tiktok_publication_result": tiktok} if tiktok else {}
                 with self.sessions.begin() as db:
                     job = db.get(ProductionJob, job_id)
-                    job.payload = {**job.payload, "publication_result": published}
+                    job.payload = {**job.payload, "publication_result": published, **extra}
                 if not result["quality_pass"]:
                     return self.report(
                         job_id,
@@ -432,6 +434,42 @@ class ProductionWorkflow:
             finally:
                 if provider and hasattr(provider, "session"):
                     provider.session.close()
+
+    def publish_tiktok(self, job_id, result, quality_pass=True):
+        """Separate platform publication; a TikTok failure never hides the YouTube result."""
+        if not self.settings.tiktok_publishing_authorized:
+            return None
+        from tsu.tiktok_job import TikTokJob
+
+        publisher = None
+        try:
+            publisher = TikTokJob(self.settings, self.engine, job_id, result)
+            if not quality_pass:
+                # Same owner policy as YouTube: rejected corrections upload privately.
+                publisher.target = "private"
+                publisher.owner_fallback = True
+            return publisher.publish()
+        except UploadError as error:
+            safe = str(error)
+        except Exception as error:
+            # Unknown TikTok outcomes stay stored; no exception body or secret is exposed.
+            safe = type(error).__name__
+        finally:
+            if publisher is not None:
+                publisher.close()
+        with self.sessions.begin() as db:
+            job = db.get(ProductionJob, job_id)
+            job.payload = {**job.payload, "tiktok_publication_error": safe}
+            key = f"tiktok:{job_id}"
+            if not db.scalar(select(Alert).where(Alert.dedupe_key == key)):
+                db.add(
+                    Alert(
+                        dedupe_key=key,
+                        kind="tiktok_owner_attention",
+                        message=f"TikTok publication for job {job_id}: {safe}",
+                    )
+                )
+        return None
 
     def retryable(self, job_id, error):
         from tsu.models import Publication, SystemSetting, VideoGeneration

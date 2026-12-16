@@ -26,7 +26,8 @@ docs/YOUTUBE_MULTILINGUAL_CONTRACT.md. Older planning below is historical where 
 ## Current scope — owner update, 2026-11-04
 
 YouTube-only initial launch: TechnoInno, Google account admin.technoinno@gmail.com,
-Hostinger target https://technoinno.live. Instagram and TikTok are paused. Two original
+Hostinger target https://technoinno.live. Instagram and TikTok were paused (TikTok was
+re-authorized and implemented on 2026-12-16; see DECISIONS.md). Two original
 videos/day now means two YouTube publications/day. Original cross-platform milestones
 below are superseded by this scope wherever they conflict.
 

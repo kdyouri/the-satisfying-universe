@@ -1,6 +1,39 @@
 # Project status
 
-Updated: 2026-12-02, Africa/Casablanca.
+Updated: 2026-12-16, Africa/Casablanca.
+
+## TikTok Direct Post adapter implemented behind owner gates — 2026-12-16
+
+The owner requested TikTok publication, created the TikTok developer app and sandbox,
+and set `TIKTOK_CLIENT_KEY`/`TIKTOK_CLIENT_SECRET` locally. The second platform adapter
+is implemented and locally verified with zero new spend:
+
+- `tsu/tiktok_auth.py`: PKCE authorization flow, creator binding to the configured
+  `TIKTOK_HANDLE`, Fernet-encrypted grants in `oauth_credentials` under
+  `SocialAccount(platform="tiktok", ...)`, connection routes and status endpoint.
+- `tsu/tiktok_upload.py`: Direct Post engine — creator-info duration check, chunked
+  `FILE_UPLOAD` with validated upload URLs, durable `SystemSetting` intent per job,
+  pinned caption/privacy plan, idempotent reconcile via `status/fetch`, safe messages
+  only, dedicated PostgreSQL advisory lock.
+- `tsu/tiktok_job.py`: job-scoped publisher mirroring `YouTubeJob` approval gates
+  (quality check, owner authorization, native hash chain) with English caption plus the
+  shared small hashtag block, weighted 2200-character limit, `is_aigc` disclosure.
+- Orchestration: `ProductionWorkflow.publish_tiktok` runs after YouTube succeeds; a
+  TikTok failure records `tiktok_publication_error`, raises a `tiktok_owner_attention`
+  alert and never hides the YouTube result. `KIND_LABELS`/`KIND_SUBJECTS` extended.
+- Dashboard/API: Connect TikTok button, `/api/tiktok/status`, per-job view and
+  owner-confirmed post endpoint; OpenAPI snapshot regenerated.
+- Gates: `gates()` now reports `tiktok_oauth_configured` and
+  `tiktok_publishing_available` (env `TIKTOK_PUBLISHING_AUTHORIZED`, default false)
+  instead of the hardcoded "paused by owner" entry; `.env.example` documents the new
+  variables.
+
+Verification: 25 new regressions (SQLite + a disposable local PostgreSQL 15 for the
+upload lifecycle), full suite 176 passed / 69 pre-existing external-simulation skips,
+`ruff check` clean; baseline worktree comparison confirms +27 passing, zero skipped
+tests lost. Publication remains impossible until the owner sets `TIKTOK_HANDLE`, asks
+for the `video.publish` scope review, and enables the flag; posts stay `SELF_ONLY`
+until TikTok approves the audit.
 
 ## Content strategy — trend-scouted categories with seeds and weighted selection
 

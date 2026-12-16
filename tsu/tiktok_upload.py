@@ -1,0 +1,505 @@
+"""TikTok Direct Post engine with durable chunked upload and safe reconciliation."""
+
+import hashlib
+import json
+import re
+import subprocess
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from urllib.parse import parse_qs, urlsplit
+
+import requests
+from sqlalchemy import select, text, update
+
+from tsu.db import make_sessions
+from tsu.media import inspect_final
+from tsu.models import (
+    OAuthCredential,
+    Publication,
+    SocialAccount,
+    SystemSetting,
+    Video,
+    VideoGeneration,
+    utcnow,
+)
+from tsu.tiktok_auth import TikTokConnectionError, TikTokConnections, normalize_handle
+from tsu.youtube_upload import UploadError
+
+CHUNK = 8 * 1024 * 1024
+MAX_TITLE_WEIGHT = 2200
+
+
+def weighted_length(value: str) -> int:
+    # TikTok counts characters outside the Latin-1 range as two characters.
+    return sum(2 if ord(c) > 127 else 1 for c in value)
+
+
+@dataclass(frozen=True)
+class TikTokEndpoints:
+    # The application always uses these defaults. Explicit internal injection permits
+    # local HTTP simulations without changing production configuration or TLS settings.
+    init: str = "https://open.tiktokapis.com/v2/post/publish/video/init/"
+    status: str = "https://open.tiktokapis.com/v2/post/publish/status/fetch/"
+    token: str = "https://open.tiktokapis.com/v2/oauth/token/"
+    creator_info: str = "https://open.tiktokapis.com/v2/post/publish/creator_info/query/"
+
+
+class TikTokHTTP:
+    def __init__(self, endpoints=None, timeout=(10, 120), chunk_size=CHUNK):
+        self.endpoints = endpoints or TikTokEndpoints()
+        defaults = TikTokEndpoints()
+        for name in ("init", "status", "token", "creator_info"):
+            value = getattr(self.endpoints, name)
+            parsed = urlsplit(value)
+            if value != getattr(defaults, name) and not (
+                parsed.scheme == "http" and parsed.hostname == "127.0.0.1"
+            ):
+                raise ValueError("Only official TikTok or loopback simulation URLs are allowed")
+        self.chunk_size, self.timeout = chunk_size, timeout
+        self.session, self.token = requests.Session(), None
+
+    def request(self, method, url, *, authenticated=True, **kwargs):
+        headers = kwargs.pop("headers", {})
+        if authenticated:
+            headers["Authorization"] = f"Bearer {self.token}"
+        try:
+            return self.session.request(
+                method, url, headers=headers, timeout=self.timeout, allow_redirects=False, **kwargs
+            )
+        except requests.RequestException:
+            raise UploadError("TikTok connection interrupted; reconcile the saved upload") from None
+
+    @staticmethod
+    def data(response):
+        if response.status_code not in (200, 201):
+            reason = ""
+            try:
+                value = response.json()["error"]["code"]
+                if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_]{1,80}", value):
+                    reason = f" ({value})"
+            except (ValueError, KeyError, TypeError):
+                pass
+            raise UploadError(f"TikTok HTTP {response.status_code}{reason}")
+        try:
+            value = response.json()
+            if not isinstance(value, dict):
+                raise ValueError
+        except ValueError:
+            raise UploadError(
+                "TikTok returned an invalid response; reconcile saved state"
+            ) from None
+        code = (value.get("error") or {}).get("code")
+        if code not in (None, "", "ok"):
+            raise UploadError(f"TikTok refused the request ({code}); reconcile saved state")
+        if "data" not in value or not isinstance(value["data"], dict):
+            raise UploadError(
+                "TikTok returned an invalid response; reconcile saved state"
+            ) from None
+        return value["data"]
+
+    @staticmethod
+    def upload_url(value):
+        expected = urlsplit("https://open-upload.tiktokapis.com/video/")
+        actual = urlsplit(value)
+        loopback = actual.scheme == "http" and actual.hostname in ("127.0.0.1", "localhost")
+        if not (
+            loopback
+            or (
+                actual.scheme == expected.scheme
+                and actual.netloc == expected.netloc
+                and actual.path == expected.path
+                and not actual.fragment
+                and not actual.username
+                and not actual.password
+                and parse_qs(actual.query).get("upload_id")
+                and len(value) <= 8192
+            )
+        ):
+            raise UploadError("Untrusted TikTok upload URL; no video or credential was sent")
+        return value
+
+
+@contextmanager
+def tiktok_lock(engine):
+    if engine.dialect.name != "postgresql":
+        raise UploadError("Live TikTok publication state requires PostgreSQL")
+    with engine.connect() as connection:
+        if not connection.scalar(text("SELECT pg_try_advisory_lock(865190043)")):
+            raise UploadError("This TikTok publication is already active")
+        try:
+            yield
+        finally:
+            connection.execute(text("SELECT pg_advisory_unlock(865190043)"))
+
+
+class TikTokDirectPost:
+    """One durable direct post of a single local video to the configured TikTok account."""
+
+    privacy_level = "SELF_ONLY"
+
+    def __init__(self, settings, engine, asset, caption, http=None):
+        self.settings, self.engine = settings, engine
+        self.sessions = make_sessions(engine)
+        self.http = http or TikTokHTTP()
+        self.asset = asset
+        self.caption = caption
+        self.video_id = None
+        self.operation_key = None
+        self.native_seconds = None
+        self.technical = None
+        self.creator = {}
+        self._cipher = None
+
+    @property
+    def cipher(self):
+        if self._cipher is None:
+            try:
+                self._cipher = TikTokConnections(self.settings, self.sessions).cipher()
+            except TikTokConnectionError:
+                raise UploadError("Secure TikTok credential storage is not configured") from None
+        return self._cipher
+
+    def close(self):
+        self.http.session.close()
+
+    def inspect_asset(self):
+        return inspect_final(self.asset, require_audio=True)
+
+    def plan(self):
+        if not self.asset.is_file() or not 0 < self.asset.stat().st_size <= 2 * 1024 * 1024 * 1024:
+            raise UploadError("The approved video is missing or exceeds the TikTok size limit")
+        if not 1 <= weighted_length(self.caption) <= MAX_TITLE_WEIGHT:
+            raise UploadError("The TikTok caption is empty or exceeds the platform limit")
+        try:
+            self.technical = self.inspect_asset()
+        except (subprocess.SubprocessError, ValueError, KeyError):
+            raise UploadError("The video file cannot be decoded; no upload started") from None
+        if not self.technical["technical_pass"] and not getattr(self, "owner_fallback", False):
+            raise UploadError("The video does not pass technical checks")
+        duration = self.technical_duration()
+        if not 1 <= duration <= 600:
+            raise UploadError("The video duration is outside the TikTok direct-post range")
+        with self.asset.open("rb") as media:
+            digest = hashlib.file_digest(media, "sha256").hexdigest()
+        size = self.asset.stat().st_size
+        chunk = min(self.http.chunk_size, size)
+        return {
+            "asset_sha256": digest,
+            "bytes": size,
+            "duration_seconds": duration,
+            "caption": self.caption,
+            "privacy_level": self.privacy_level,
+            "chunk_size": chunk,
+            "total_chunk_count": (size + chunk - 1) // chunk,
+            "post_info": self.post_info(),
+        }
+
+    def post_info(self):
+        return {
+            "title": self.caption,
+            "privacy_level": self.privacy_level,
+            "disable_comment": False,
+            "disable_duet": False,
+            "disable_stitch": False,
+            "brand_content_toggle": False,
+            "brand_organic_toggle": False,
+            "is_aigc": True,
+        }
+
+    def technical_duration(self):
+        if not self.technical:
+            return None
+        return float(self.technical["metadata"]["format"]["duration"])
+
+    def authorize(self):
+        expected = normalize_handle(self.settings.tiktok_handle)
+        with self.sessions() as db:
+            account = next(
+                (
+                    a
+                    for a in db.scalars(
+                        select(SocialAccount).where(SocialAccount.platform == "tiktok")
+                    ).all()
+                    if normalize_handle(a.handle) == expected
+                ),
+                None,
+            )
+            credential = db.get(OAuthCredential, account.id) if account else None
+            if not credential or "video.publish" not in (account.scopes or []):
+                raise UploadError(
+                    "Connect the expected TikTok account with direct-post permission"
+                )
+            original, account_id = credential.credentials_encrypted, account.id
+        try:
+            raw = json.loads(self.cipher.decrypt(original.encode()))
+            if raw["client_key"] != self.settings.tiktok_client_key.get_secret_value():
+                raise ValueError
+            obtained = datetime.fromisoformat(raw.get("obtained_at", "1970-01-01T00:00:00+00:00"))
+            if obtained.tzinfo is None:
+                obtained = obtained.replace(tzinfo=UTC)
+            expires = obtained + timedelta(seconds=int(raw.get("expires_in") or 0))
+        except Exception:
+            raise UploadError("Saved TikTok grant is invalid; reconnect TikTok") from None
+        if not raw.get("access_token") or not raw.get("refresh_token") or (
+            expires < utcnow() + timedelta(seconds=90)
+        ):
+            result = self.refresh(raw)
+            raw.update(
+                access_token=result["access_token"],
+                expires_in=int(result.get("expires_in") or 0),
+                obtained_at=utcnow().isoformat(),
+            )
+            if result.get("refresh_token"):
+                raw["refresh_token"] = result["refresh_token"]
+            with self.sessions.begin() as db:
+                changed = db.execute(
+                    update(OAuthCredential)
+                    .where(
+                        OAuthCredential.account_id == account_id,
+                        OAuthCredential.credentials_encrypted == original,
+                    )
+                    .values(
+                        credentials_encrypted=self.cipher.encrypt(json.dumps(raw).encode()).decode(),
+                        updated_at=utcnow(),
+                    )
+                ).rowcount
+                if changed != 1:
+                    raise UploadError(
+                        "TikTok connection changed during refresh; retry verification"
+                    )
+        self.http.token = raw["access_token"]
+        creator = self.http.data(
+            self.http.request("POST", self.http.endpoints.creator_info, json={})
+        )
+        self.creator = {
+            "username": creator.get("creator_username"),
+            "nickname": creator.get("creator_nickname"),
+        }
+        if self.technical_duration() is not None:
+            maximum = creator.get("max_video_post_duration_sec")
+            if isinstance(maximum, int) and maximum > 0 and self.technical_duration() > maximum:
+                raise UploadError("The video exceeds this TikTok account's maximum post duration")
+        self.account_id = account_id
+
+    def refresh(self, raw):
+        result = self.http.data(
+            self.http.request(
+                "POST",
+                self.http.endpoints.token,
+                authenticated=False,
+                data={
+                    "grant_type": "refresh_token",
+                    "refresh_token": raw["refresh_token"],
+                    "client_key": raw["client_key"],
+                    "client_secret": self.settings.tiktok_client_secret.get_secret_value(),
+                },
+            )
+        )
+        if not isinstance(result.get("access_token"), str) or not result["access_token"]:
+            raise UploadError("TikTok did not return an access token; reconnect TikTok")
+        return result
+
+    def snapshot(self):
+        with self.sessions() as db:
+            state = db.get(SystemSetting, self.operation_key)
+            if not state:
+                return {"status": "not_uploaded", "privacy": self.privacy_level, "url": None}
+            publication_id = state.value.get("publication_id") if "plan" in state.value else None
+            if not publication_id:
+                raise UploadError(
+                    "The saved TikTok operation state is incomplete; owner attention required"
+                )
+            pub = db.get(Publication, publication_id)
+            return {
+                "publication_id": pub.id,
+                "publish_id": pub.remote_id,
+                "post_id": state.value.get("post_id"),
+                "status": pub.status,
+                "privacy": state.value.get("verified", {}).get("privacy", self.privacy_level),
+                "url": pub.url,
+                "last_error": pub.last_error,
+                "verified": state.value.get("verified"),
+                "sha256": state.value["plan"].get("asset_sha256"),
+            }
+
+    def init_post(self, plan):
+        data = self.http.data(
+            self.http.request(
+                "POST",
+                self.http.endpoints.init,
+                json={
+                    "post_info": plan["post_info"],
+                    "source_info": {
+                        "source": "FILE_UPLOAD",
+                        "video_size": plan["bytes"],
+                        "chunk_size": plan["chunk_size"],
+                        "total_chunk_count": plan["total_chunk_count"],
+                    },
+                },
+            )
+        )
+        publish_id, upload_url = data.get("publish_id"), data.get("upload_url")
+        if not isinstance(publish_id, str) or not 1 <= len(publish_id) <= 250:
+            raise UploadError("TikTok did not return a usable publish ID; no upload started")
+        return publish_id, self.http.upload_url(upload_url or "")
+
+    def upload(self):
+        with tiktok_lock(self.engine):
+            plan = self.plan()
+            self.authorize()
+            with self.sessions.begin() as db:
+                state = db.get(SystemSetting, self.operation_key, with_for_update=True)
+                if state:
+                    if state.value["plan"] != plan:
+                        raise UploadError(
+                            "The prepared video or caption changed; no duplicate post"
+                        )
+                    pub = db.get(Publication, state.value["publication_id"], with_for_update=True)
+                else:
+                    video = self.video_record(db, plan)
+                    pub = Publication(
+                        video_id=video.id, social_account_id=self.account_id, status="prepared"
+                    )
+                    db.add(pub)
+                    db.flush()
+                    state = SystemSetting(
+                        key=self.operation_key, value={"plan": plan, "publication_id": pub.id}
+                    )
+                    db.add(state)
+                known_id, encrypted_url, prior = (
+                    pub.remote_id,
+                    pub.upload_session_reference,
+                    pub.status,
+                )
+                if not known_id and not encrypted_url:
+                    if prior != "prepared":
+                        raise UploadError(
+                            "An earlier initiation is ambiguous; do not start another"
+                        )
+                    pub.status = "starting"
+            if known_id:
+                return self.reconcile()
+            if encrypted_url:
+                upload_url = self.http.upload_url(
+                    self.cipher.decrypt(encrypted_url.encode()).decode()
+                )
+            else:
+                publish_id, upload_url = self.init_post(plan)
+                with self.sessions.begin() as db:
+                    state = db.get(SystemSetting, self.operation_key, with_for_update=True)
+                    pub = db.get(
+                        Publication, state.value["publication_id"], with_for_update=True
+                    )
+                    pub.remote_id = publish_id
+                    pub.upload_session_reference = self.cipher.encrypt(
+                        upload_url.encode()
+                    ).decode()
+                    pub.status = "uploading"
+            self.transfer(upload_url, plan)
+        return self.reconcile()
+
+    def transfer(self, upload_url, plan):
+        size, chunk_size = plan["bytes"], plan["chunk_size"]
+        offset = 0
+        with self.asset.open("rb") as media:
+            while offset < size:
+                chunk = media.read(chunk_size)
+                if not chunk:
+                    raise UploadError("The approved media changed during its TikTok upload")
+                end = min(offset + len(chunk), size) - 1
+                response = self.http.request(
+                    "PUT",
+                    upload_url,
+                    data=chunk,
+                    headers={
+                        "Content-Type": "video/mp4",
+                        "Content-Length": str(len(chunk)),
+                        "Content-Range": f"bytes {offset}-{end}/{size}",
+                    },
+                )
+                self.http.data(response)
+                offset += len(chunk)
+        with self.sessions.begin() as db:
+            state = db.get(SystemSetting, self.operation_key, with_for_update=True)
+            pub = db.get(Publication, state.value["publication_id"], with_for_update=True)
+            pub.status = "processing_private"
+
+    def video_record(self, db, plan):
+        video = db.get(Video, self.video_id)
+        if video is None or video.sha256 != plan["asset_sha256"]:
+            raise UploadError("The approved video record does not match the prepared media")
+        if db.get(VideoGeneration, video.generation_id) is None:
+            raise UploadError("The video's production record is missing")
+        return video
+
+    def reconcile(self):
+        current = self.snapshot()
+        if not current.get("publish_id"):
+            return current
+        self.authorize()
+        data = self.http.data(
+            self.http.request(
+                "POST",
+                self.http.endpoints.status,
+                json={"publish_id": current["publish_id"]},
+            )
+        )
+        remote_state = (data.get("status") or "").strip().upper()
+        post_id = data.get("publically_available_post_id") or data.get(
+            "publicly_available_post_id"
+        )
+        if remote_state == "PUBLISHED" and not (
+            isinstance(post_id, str) and 1 <= len(post_id) <= 250
+        ):
+            raise UploadError("TikTok published without a verifiable post ID; owner attention")
+        if remote_state in ("", "PROCESSING_UPLOAD", "PROCESSING_FEED"):
+            return current
+        verified = {
+            "tiktok_status": remote_state,
+            "privacy": self.privacy_level,
+            "creator": self.creator,
+            "post_id": post_id,
+        }
+        with self.sessions.begin() as db:
+            state = db.get(SystemSetting, self.operation_key)
+            state.value = {**state.value, "verified": verified, "post_id": post_id}
+            pub = db.get(Publication, state.value["publication_id"])
+            pub.upload_session_reference = None
+            if remote_state == "FAILED":
+                pub.status, pub.last_error = (
+                    "processing_failed",
+                    "TikTok reported the post failed; owner attention required",
+                )
+            elif remote_state == "PUBLISH_TASK_NOT_FOUND":
+                pub.status, pub.last_error = (
+                    "publication_verification_required",
+                    "TikTok no longer tracks this publish task; owner attention required",
+                )
+            else:
+                pub.url = (
+                    f"https://www.tiktok.com/@{normalize_handle(self.creator.get('username'))}"
+                    f"/video/{post_id}"
+                )
+                pub.status = (
+                    "processed_private"
+                    if self.privacy_level == "SELF_ONLY"
+                    else "processed_public"
+                )
+                pub.last_error = None
+        return self.snapshot()
+
+    def publish(self):
+        with self.sessions() as db:
+            if db.get(Video, self.video_id) is None:
+                raise UploadError("Unknown production video")
+        current = self.reconcile() if self.snapshot().get("publish_id") else self.upload()
+        if current["status"] in {"processing_private", "uploaded_unverified"}:
+            return current
+        if current["status"] not in {"processed_private", "processed_public"}:
+            raise UploadError("The TikTok post did not complete successfully")
+        with self.sessions.begin() as db:
+            publication = db.get(Publication, current["publication_id"])
+            if self.privacy_level != "SELF_ONLY":
+                publication.published_at = publication.published_at or utcnow()
+        return current

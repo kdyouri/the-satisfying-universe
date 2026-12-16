@@ -1,5 +1,28 @@
 # Owner tasks and handoffs
 
+## Connect and validate TikTok — 2026-12-16 — code ready, owner steps pending
+
+The TikTok Content Posting API adapter is implemented and tested locally (25 new
+regressions, full suite green). Publication stays impossible until every gate is on,
+and posts stay `SELF_ONLY` (private) until TikTok approves the developer-app audit.
+Owner steps:
+
+1. Portail développeur : finish the app form (description, category Photo & Video,
+   verified domain `technoinno.live` via DNS TXT, web URL `https://studio.technoinno.live`),
+   request the `video.publish` scope (+ `video.upload` only if the inbox-draft fallback
+   is wanted), create the sandbox and add the private TechnoInno TikTok test account.
+2. `.env` (local + VPS): `TIKTOK_CLIENT_KEY` / `TIKTOK_CLIENT_SECRET` are set locally;
+   copy them to the VPS and set `TIKTOK_HANDLE` to the real account handle
+   (e.g. `@technoinno`). Keep `TIKTOK_PUBLISHING_AUTHORIZED=false` until step 4.
+3. In the control room: "Connect TikTok" (owner consent, PKCE, encrypted grant bound to
+   `TIKTOK_HANDLE`). Then create one production job and let it publish to YouTube;
+   TikTok follows with a private `SELF_ONLY` post once the flag is true.
+4. Record the sandbox demo video (end-to-end, ~60-90 s, showing
+   `studio.technoinno.live`, creator info, privacy selector, toggles), set
+   `PUBLIC_INFORMATION_APPROVED=true` after updating `/privacy` and `/terms` for TikTok,
+   then submit the app for review. Public posting (`PUBLIC_TO_EVERYONE`) stays off
+   until TikTok approves.
+
 ## Deploy the trend-scout content engine — 2026-12-02 — DONE
 
 On the VPS (/opt/technoinno): full md5 diff showed exactly 10 divergent/new files and

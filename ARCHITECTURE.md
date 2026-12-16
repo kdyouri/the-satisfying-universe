@@ -9,12 +9,14 @@ Produce two original portrait videos daily, 15–20 seconds each. Target master:
 appropriate audio exists. Preserve original files and native frame rates in metadata.
 No narration, burned-in branding, or artificial extension of weak footage.
 
-Current owner direction: launch on **YouTube only**, on the TechnoInno channel under
+Current owner direction: launch on **YouTube**, on the TechnoInno channel under
 admin.technoinno@gmail.com. Target two originals and two YouTube Shorts daily.
-Instagram and TikTok are paused and are not launch dependencies. Keep platform adapters
-separate for a possible later expansion; no credentials, account setup or publication
-is requested for the paused platforms. TikTok's previously researched policy constraints
-remain documented in [research](docs/RESEARCH.md).
+**TikTok is implemented (2026-12-16) as a second platform adapter behind its own
+owner-authorization gate**: private `SELF_ONLY` posts until the TikTok app audit
+approves public direct posting, with no change to YouTube behavior. Instagram remains
+paused and is not a launch dependency. Keep platform adapters separate; no credentials,
+account setup or publication is requested for the paused platforms. TikTok's policy
+constraints remain documented in [research](docs/RESEARCH.md).
 
 The studio host is https://studio.technoinno.live, resolved to owner-authorized VPS
 203.161.61.3. SSH inspection verified fresh Ubuntu 24.04.5 with one CPU/about 1 GB RAM

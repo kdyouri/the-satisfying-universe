@@ -26,6 +26,9 @@ from tsu.models import Alert, BudgetGuard, ProductionJob, TrendCandidate, TrendR
 from tsu.native_profile import native_profile
 from tsu.notifications import KIND_LABELS, job_id
 from tsu.security import OwnerAccess, OwnerIdentity
+from tsu.tiktok_auth import TikTokConnections
+from tsu.tiktok_job import TikTokJob
+from tsu.tiktok_upload import UploadError as TikTokUploadError
 from tsu.workflow import ProductionInput, enqueue, readiness
 from tsu.youtube_auth import YouTubeConnections
 from tsu.youtube_metadata import FIRST_VIDEO_LOCALIZATIONS, LANGUAGES, PUBLICATION_OPERATION
@@ -43,6 +46,10 @@ class PrivateUploadInput(StrictModel):
 
 class PublicationInput(StrictModel):
     confirm_publication: Literal[True]
+
+
+class TikTokPostInput(StrictModel):
+    confirm_tiktok_post: Literal[True]
 
 
 def job_view(job: ProductionJob) -> dict:
@@ -63,6 +70,7 @@ def create_app(
     google_client=None,
     youtube_upload_factory=None,
     youtube_publication_factory=None,
+    tiktok_client=None,
 ) -> FastAPI:
     settings = settings or Settings()
     engine = engine if engine is not None else make_engine(settings.database_url.get_secret_value())
@@ -85,6 +93,7 @@ def create_app(
     auth = HTTPBearer(auto_error=False)
     access = OwnerAccess(settings, sessions)
     youtube = YouTubeConnections(settings, sessions, google_client)
+    tiktok = TikTokConnections(settings, sessions, tiktok_client)
 
     @app.exception_handler(HTTPException)
     async def owner_access_error(request: Request, error: HTTPException):
@@ -105,7 +114,9 @@ def create_app(
         # no-referrer makes browsers send Origin: null on native HTML form POSTs.
         # Keep callback URLs private while preserving genuine origins on our forms.
         response.headers["Referrer-Policy"] = (
-            "no-referrer" if request.url.path == "/auth/youtube/callback" else "strict-origin"
+            "no-referrer"
+            if request.url.path in ("/auth/youtube/callback", "/auth/tiktok/callback")
+            else "strict-origin"
         )
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
@@ -126,7 +137,7 @@ def create_app(
         return await access(request)
 
     protected = [Depends(require_admin)]
-    register_browser_routes(app, settings, access, youtube, require_admin)
+    register_browser_routes(app, settings, access, youtube, require_admin, tiktok)
     from tsu.public_information import register as register_public_information
 
     register_public_information(app, settings, access)
@@ -199,6 +210,65 @@ def create_app(
     def publication_publish(body: PublicationInput):
         assert body.confirm_publication
         return publication_call("publish")
+
+    def tiktok_job_service(job_id):
+        from tsu.models import Video, VideoGeneration
+
+        with sessions() as session:
+            video = session.scalar(
+                select(Video)
+                .join(VideoGeneration, Video.generation_id == VideoGeneration.id)
+                .where(VideoGeneration.job_id == job_id)
+            )
+        if video is None:
+            raise HTTPException(404, "No production video exists for this job")
+        try:
+            return TikTokJob(
+                settings, engine, job_id, {"video_id": video.id, "sha256": video.sha256}
+            )
+        except TikTokUploadError as error:
+            raise HTTPException(409, str(error)) from None
+
+    @app.get("/api/tiktok/status", dependencies=protected)
+    def tiktok_status():
+        state = tiktok.status()
+        state.update(
+            oauth_configured=settings.gates()["tiktok_oauth_configured"],
+            publishing_available=settings.gates()["tiktok_publishing_available"],
+        )
+        return state
+
+    @app.get("/api/tiktok/jobs/{job_id}", dependencies=protected)
+    def tiktok_job_view(job_id: str):
+        service = tiktok_job_service(job_id)
+        try:
+            return {
+                "caption": service.caption,
+                "privacy_level": service.privacy_level,
+                "target": service.target,
+                **service.snapshot(),
+            }
+        finally:
+            service.close()
+
+    @app.post("/api/tiktok/jobs/{job_id}", dependencies=protected)
+    def tiktok_job_post(job_id: str, body: TikTokPostInput, response: Response):
+        assert body.confirm_tiktok_post
+        service = tiktok_job_service(job_id)
+        try:
+            result = service.publish()
+            response.status_code = 202 if result["status"] == "processing_private" else 200
+            return result
+        except TikTokUploadError as error:
+            from tsu.models import Publication, SystemSetting
+
+            with sessions.begin() as session:
+                state = session.get(SystemSetting, "tiktok:job:" + job_id)
+                if state:
+                    session.get(Publication, state.value["publication_id"]).last_error = str(error)
+            raise HTTPException(409, str(error)) from None
+        finally:
+            service.close()
 
     @app.get("/health/live")
     def live():
@@ -439,6 +509,33 @@ def create_app(
         connection = youtube.status()
         channel = escape(connection["handle"] or connection["expected_handle"])
         status = f"Connected: {channel}" if connection["connected"] else f"Not connected: {channel}"
+        tiktok_connection = tiktok.status()
+        tiktok_ready = settings.gates()["tiktok_oauth_configured"]
+        tiktok_handle = escape(
+            tiktok_connection["handle"] or tiktok_connection["expected_handle"]
+        )
+        if not tiktok_ready:
+            tiktok_status_line = (
+                "Configuration TikTok incomplète : clés client, handle, origine publique "
+                "et clé de chiffrement sont requis."
+            )
+        else:
+            tiktok_status_line = (
+                f"Connected: {tiktok_handle}"
+                if tiktok_connection["connected"]
+                else f"Not connected: {tiktok_handle}"
+            )
+            if tiktok_connection["publishing_enabled"]:
+                tiktok_status_line += " · publication autorisée par le propriétaire"
+        tiktok_actions = (
+            (
+                '<form action="/auth/tiktok/start" method="post">'
+                f'<input type="hidden" name="csrf" value="{escape(owner.csrf)}">'
+                '<button type="submit">Connect TikTok</button></form>'
+            )
+            if owner.session_hash and tiktok_ready
+            else ""
+        )
         actions = (
             (
                 '<form action="/auth/youtube/start" method="post">'
@@ -613,6 +710,8 @@ def create_app(
             .replace("{{alert_rows}}", alert_rows)
             .replace("{{alert_pager}}", pager)
             .replace("{{youtube_status}}", status)
+            .replace("{{tiktok_status}}", tiktok_status_line)
+            .replace("{{tiktok_actions}}", tiktok_actions)
             .replace("{{youtube_upload_status}}", upload_message)
             .replace("{{youtube_languages}}", translations)
             .replace("{{youtube_edit_status}}", edit_status)

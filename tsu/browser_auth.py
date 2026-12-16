@@ -14,10 +14,11 @@ from tsu.security import (
     read_form,
     valid_login_nonce,
 )
+from tsu.tiktok_auth import TikTokConnectionError
 from tsu.youtube_auth import YouTubeConnectionError
 
 
-def register_browser_routes(app, settings, access, youtube, require_admin):
+def register_browser_routes(app, settings, access, youtube, require_admin, tiktok=None):
     def login_page(message: str = "", status: int = 200):
         secret = settings.admin_token.get_secret_value()
         if not secret:
@@ -114,6 +115,39 @@ def register_browser_routes(app, settings, access, youtube, require_admin):
             return HTMLResponse(
                 "<!doctype html><html lang='en'><meta charset='utf-8'>"
                 "<title>YouTube connection</title><h1>Connection not completed</h1>"
+                f"<p>{escape(str(error))}</p>"
+                "<p><a href='/admin'>Return to control room</a></p></html>",
+                status_code=400,
+            )
+        return RedirectResponse("/admin", status_code=303)
+
+    @app.post("/auth/tiktok/start", include_in_schema=False)
+    def tiktok_start(owner: Annotated[OwnerIdentity, Depends(require_admin)]):
+        if tiktok is None:
+            raise HTTPException(503, "TikTok connection is not configured")
+        try:
+            return RedirectResponse(tiktok.start(owner.session_hash), status_code=303)
+        except TikTokConnectionError as error:
+            raise HTTPException(400, str(error)) from None
+
+    @app.get("/auth/tiktok/callback", include_in_schema=False)
+    def tiktok_callback(request: Request, owner: Annotated[OwnerIdentity, Depends(require_admin)]):
+        if tiktok is None:
+            raise HTTPException(503, "TikTok connection is not configured")
+        params = request.query_params
+        if any(len(params.getlist(name)) > 1 for name in ("state", "code", "error")):
+            raise HTTPException(400, "Duplicate OAuth parameters are not allowed")
+        try:
+            tiktok.complete(
+                owner.session_hash,
+                params.get("state", ""),
+                params.get("code"),
+                denied="error" in params,
+            )
+        except TikTokConnectionError as error:
+            return HTMLResponse(
+                "<!doctype html><html lang='en'><meta charset='utf-8'>"
+                "<title>TikTok connection</title><h1>Connection not completed</h1>"
                 f"<p>{escape(str(error))}</p>"
                 "<p><a href='/admin'>Return to control room</a></p></html>",
                 status_code=400,

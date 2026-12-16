@@ -8,8 +8,11 @@ still requires the outstanding owner prerequisites.** The existing public YouTub
 sample has English, French, Spanish, Italian, Russian and Mandarin (simplified
 Chinese) titles/descriptions.
 
-Current launch scope: **YouTube only**, TechnoInno, https://studio.technoinno.live.
-Instagram and TikTok are paused. Scheduling and global automatic spending/publication
+Current launch scope: **YouTube**, with **TikTok** implemented as a second platform
+adapter behind its own owner-authorization gate (`TIKTOK_PUBLISHING_AUTHORIZED`, default
+off); TikTok posts stay private (`SELF_ONLY`) until TikTok approves the developer-app
+audit for public direct posting. TechnoInno, https://studio.technoinno.live.
+Instagram remains paused. Scheduling and global automatic spending/publication
 remain disabled with zero budget caps. No paid generation or upload occurred during the implementation phase preceding
 the separately authorized trial. See [readiness](docs/SCHEDULED_PRODUCTION_READINESS.md)
 for the concrete private-trial proposal and remaining unattended-operation work.
