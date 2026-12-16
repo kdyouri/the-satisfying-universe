@@ -232,6 +232,86 @@ def test_connection_denial_and_state_reuse_are_refused(tiktok_app):
     assert again.status_code == 400
 
 
+def test_exchange_accepts_comma_separated_token_scope(monkeypatch):
+    from tsu.tiktok_auth import requests as tiktok_requests
+
+    class FakeReply:
+        def __init__(self, payload):
+            self.payload = payload
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self.payload
+
+    def fake_post(url, **kwargs):
+        if "/oauth/token" in url:
+            return FakeReply(
+                {
+                    "access_token": "act-token",
+                    "refresh_token": "ref-token",
+                    "open_id": "open-id-123",
+                    "scope": "user.info.basic,video.publish",
+                    "expires_in": 86400,
+                    "token_type": "Bearer",
+                    "error": {"code": "ok"},
+                }
+            )
+        if "/creator_info/" in url:
+            return FakeReply(
+                {
+                    "data": {
+                        "creator_username": "technoinno",
+                        "creator_nickname": "TechnoInno",
+                    },
+                    "error": {"code": "ok"},
+                }
+            )
+        if "/user/info" in url:
+            return FakeReply(
+                {
+                    "data": {
+                        "user": {
+                            "open_id": "open-id-123",
+                            "display_name": "TechnoInno",
+                            "avatar_url": "https://p16-sign-va.tiktokcdn.com/a.jpg",
+                        }
+                    },
+                    "error": {"code": "ok"},
+                }
+            )
+        raise AssertionError(f"Unexpected simulated POST {url}")
+
+    monkeypatch.setattr(tiktok_requests, "post", fake_post)
+    monkeypatch.setattr(
+        tiktok_requests,
+        "get",
+        lambda *args, **kwargs: FakeReply(
+            {
+                "data": {
+                    "user": {
+                        "open_id": "open-id-123",
+                        "display_name": "TechnoInno",
+                        "avatar_url": "https://p16-sign-va.tiktokcdn.com/a.jpg",
+                    }
+                },
+                "error": {"code": "ok"},
+            }
+        ),
+    )
+    grant = TikTokClient(configured()).exchange(
+        "some-code",
+        f"{ORIGIN}/auth/tiktok/callback",
+        "v" * 64,
+        HANDLE,
+    )
+    assert "video.publish" in grant.scopes
+    assert grant.handle == "technoinno"
+    assert grant.display_name == "TechnoInno"
+    assert grant.open_id == "open-id-123"
+
+
 def test_user_info_parsing_and_non_failure(monkeypatch):
     from tsu.tiktok_auth import requests as tiktok_requests
 

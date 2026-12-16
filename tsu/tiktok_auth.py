@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import json
+import re
 import secrets
 from dataclasses import dataclass
 from datetime import timedelta
@@ -122,7 +123,8 @@ class TikTokClient:
             raise TikTokConnectionError("TikTok did not return an access token.")
         granted = payload.get("scope")
         if isinstance(granted, str):
-            granted = granted.split()
+            # TikTok separates granted scopes with commas in the token response.
+            granted = [part for part in re.split(r"[,\s]+", granted) if part]
         if not set(TIKTOK_CONNECTION_SCOPES).issubset(granted or ()):
             raise TikTokConnectionError(
                 "TikTok did not grant the required direct-post permission."
