@@ -35,11 +35,15 @@ stored encrypted), Direct Post (`video.publish`), and inbox drafts (`video.uploa
 
 Submission text for "Required information for app submission" (985 chars, full copy in
 ignored `.runtime/tiktok-submission.txt`):
-3. In the control room: "Connect TikTok" (owner consent, PKCE, encrypted grant bound to
-   `TIKTOK_HANDLE` — the studio then shows the account's display name and avatar).
-   Then create one production job and let it publish to YouTube;
-   TikTok follows with a private `SELF_ONLY` post once the flag is true. The owner can
-   also send any job's video as an inbox draft via the per-job endpoint.
+3. ~~In the control room: "Connect TikTok"~~ **DONE 2026-12-16**: the owner connected
+   the account after adding it to the sandbox members (private account); the studio
+   shows `Connected: technoinno0` with the account display name and avatar, and
+   `/api/tiktok/status` reports `direct_post_available: true`. Two integration defects
+   were found and fixed live: the studio CSP blocked the OAuth redirect target
+   (`form-action` now includes `https://www.tiktok.com`) and the token response scope
+   list is comma-separated. Then create one production job and let it publish to
+   YouTube; TikTok follows with a private `SELF_ONLY` post once the flag is true. The
+   owner can also send any job's video as an inbox draft via the per-job endpoint.
 4. Record the sandbox demo video (end-to-end, ~60-90 s, showing
    `studio.technoinno.live`, connected account name/avatar, the Direct Post
    confirmation screen with privacy selector and toggles, and the inbox draft flow),
