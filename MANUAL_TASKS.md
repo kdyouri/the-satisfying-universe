@@ -11,7 +11,8 @@ changed files plus the three new modules were scp'd after md5 verification (back
 import cleanly, `/health/live` 200, `/api/tiktok/status` 401 unauthenticated and
 returns the expected owner-only JSON with the dashboard section present in
 `tsu/admin.html`. The VPS `.env` now carries the TikTok client keys,
-`TIKTOK_HANDLE=@technoinno` and both TikTok flags at `false`.
+`TIKTOK_HANDLE=@technoinno0` (exact profile handle confirmed against
+tiktok.com/@technoinno0) and both TikTok flags at `false`.
 Remaining owner steps:
 
 1. ~~Portail développeur : app créée, sandbox créée~~ Reste : compléter le formulaire
