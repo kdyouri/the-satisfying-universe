@@ -1,19 +1,25 @@
 # Owner tasks and handoffs
 
-## Connect and validate TikTok — 2026-12-16 — code ready, owner steps pending
+## Connect and validate TikTok — 2026-12-16 — code deployed, owner steps pending
 
-The TikTok Content Posting API adapter is implemented and tested locally (25 new
-regressions, full suite green). Publication stays impossible until every gate is on,
-and posts stay `SELF_ONLY` (private) until TikTok approves the developer-app audit.
-Owner steps:
+The TikTok Content Posting API adapter is implemented, tested locally (25 new
+regressions, full suite green) and **deployed to the VPS on 2026-12-16**: the seven
+changed files plus the three new modules were scp'd after md5 verification (backups
+`.bak-20261216` including `.env`), images rebuilt, api/migrate/worker/beat restarted,
+`alembic` no-op (no schema change). Verified live in the api container:
+`tiktok_oauth_configured=True`, `tiktok_publishing_available=False`, TikTok modules
+import cleanly, `/health/live` 200, `/api/tiktok/status` 401 unauthenticated and
+returns the expected owner-only JSON with the dashboard section present in
+`tsu/admin.html`. The VPS `.env` now carries the TikTok client keys,
+`TIKTOK_HANDLE=@technoinno` and both TikTok flags at `false`.
+Remaining owner steps:
 
-1. Portail développeur : finish the app form (description, category Photo & Video,
-   verified domain `technoinno.live` via DNS TXT, web URL `https://studio.technoinno.live`),
-   request the `video.publish` scope (+ `video.upload` only if the inbox-draft fallback
-   is wanted), create the sandbox and add the private TechnoInno TikTok test account.
-2. `.env` (local + VPS): `TIKTOK_CLIENT_KEY` / `TIKTOK_CLIENT_SECRET` are set locally;
-   copy them to the VPS and set `TIKTOK_HANDLE` to the real account handle
-   (e.g. `@technoinno`). Keep `TIKTOK_PUBLISHING_AUTHORIZED=false` until step 4.
+1. ~~Portail développeur : app créée, sandbox créée~~ Reste : compléter le formulaire
+   (description ≤120 chars, catégorie Photo & Video, vérification du domaine
+   `technoinno.live` par DNS TXT, URL web `https://studio.technoinno.live`), demander
+   le scope `video.publish` (+ `video.upload` seulement si le repli brouillon inbox
+   est voulu) et ajouter le compte TikTok privé de test au sandbox.
+2. ~~`.env` (local + VPS) : clés copiées, `TIKTOK_HANDLE=@technoinno`, drapeaux `false`~~ fait (2026-12-16).
 3. In the control room: "Connect TikTok" (owner consent, PKCE, encrypted grant bound to
    `TIKTOK_HANDLE`). Then create one production job and let it publish to YouTube;
    TikTok follows with a private `SELF_ONLY` post once the flag is true.
