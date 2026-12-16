@@ -14,9 +14,10 @@ CONTENT = {
 simples, textures et bruitages liés à l’action. Les images sont générées par intelligence
 artificielle. Les titres et descriptions peuvent être proposés en six langues.</p>
 <h2>Une application réservée à son administrateur</h2>
-<p>Le studio utilise les services API de YouTube pour connecter la chaîne autorisée,
-téléverser ses propres vidéos et gérer leurs titres, descriptions et visibilité.
-Il ne propose pas d’inscription publique et n’est pas un service de Google ou de YouTube.</p>
+<p>Le studio utilise les services API de YouTube et de TikTok pour connecter les comptes
+autorisés, téléverser ses propres vidéos et gérer leurs titres, descriptions et visibilité.
+Il ne propose pas d’inscription publique et n’est pas un service de Google, de YouTube
+ou de TikTok.</p>
 <p>Les générations payantes et les publications programmées exigent une configuration
 et une autorisation distinctes. Connecter Google ne lance pas de production.</p>
 <p>Contact de l’administrateur :
@@ -37,6 +38,17 @@ Ces informations servent uniquement à connecter la bonne chaîne, publier les c
 autorisés, vérifier leur état et éviter les téléversements en double.</p>
 <p>Le studio conserve également ses propres scénarios, contenus générés, contrôles de
 qualité, coûts et journaux de fonctionnement. Il ne demande pas le mot de passe Google.</p>
+<h2>Connexion TikTok</h2>
+<p>La connexion TikTok donne au studio l’identifiant du compte autorisé, son nom
+d’affichage, son avatar et les jetons nécessaires à la publication directe. Les jetons
+sont chiffrés dans la base et servent uniquement à publier ou préparer les contenus du
+studio sur ce compte, vérifier leur état et éviter les publications en double. Le nom
+d’affichage et l’avatar servent à confirmer visuellement le compte avant chaque
+publication. La connexion peut être révoquée depuis les paramètres TikTok
+(Confidentialité et sécurité → Gestion des autorisations) ; une demande de consultation
+ou de suppression peut être adressée à l’adresse de contact ci-dessous. Les données
+TikTok ne sont ni vendues, ni utilisées pour le ciblage publicitaire, ni utilisées pour
+entraîner des modèles d’IA.</p>
 <h2>Prestataires et partage</h2>
 <p>Google et YouTube assurent l’authentification et les opérations sur la chaîne.
 OpenRouter et les fournisseurs de modèles traitent les consignes et contenus originaux
@@ -83,6 +95,11 @@ des plafonds de dépenses, des horaires et des paramètres de publication.</p>
 <p>Le studio utilise les services API de YouTube. En utilisant ses fonctions YouTube,
 l’utilisateur accepte d’être lié par les
 <a href="https://www.youtube.com/t/terms">conditions d’utilisation de YouTube</a>.
+Il utilise également l’API officielle Content Posting de TikTok pour publier sur le
+compte TikTok autorisé ; l’utilisateur doit disposer des droits sur ce compte et
+accepte d’être lié par les conditions d’utilisation de TikTok. Les contenus sont
+générés par IA et signalés comme tels, et les publications TikTok restent privées tant
+que l’application TikTok du studio n’a pas passé son audit de publication publique.
 L’utilisation du studio implique également l’acceptation de sa
 <a href="/privacy">politique de confidentialité</a>.</p>
 <h2>Création, qualité et coûts</h2>
@@ -124,7 +141,7 @@ padding:10px 20px;background:#086477;color:white;border-radius:8px;text-decorati
 </style></head><body><main><nav><a href="/about">Présentation</a>
 <a href="/privacy">Confidentialité</a><a href="/terms">Conditions</a></nav>
 <h1>{escape(title)}</h1>{banner}{body}
-<footer>TechnoInno Studio · Version du 5 novembre 2026</footer>
+<footer>TechnoInno Studio · Version du 16 décembre 2026</footer>
 </main></body></html>"""
 
 
