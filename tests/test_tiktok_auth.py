@@ -140,6 +140,12 @@ def test_authorization_url_uses_pkce_and_publish_scope():
     assert params["code_challenge"] == [expected]
 
 
+def test_csp_allows_the_tiktok_oauth_redirect(tiktok_app):
+    client, _, _ = tiktok_app
+    policy = client.get("/login").headers["content-security-policy"]
+    assert "form-action 'self' https://accounts.google.com https://www.tiktok.com" in policy
+
+
 def test_admin_offers_tiktok_connection_and_status_endpoint(tiktok_app):
     client, config, _ = tiktok_app
     sign_in(client)

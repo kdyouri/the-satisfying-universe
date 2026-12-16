@@ -123,7 +123,7 @@ def create_app(
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Content-Security-Policy"] = (
             "default-src 'none'; style-src 'unsafe-inline'; "
-            "form-action 'self' https://accounts.google.com; "
+            "form-action 'self' https://accounts.google.com https://www.tiktok.com; "
             "frame-ancestors 'none'; base-uri 'none'"
         )
         return response
