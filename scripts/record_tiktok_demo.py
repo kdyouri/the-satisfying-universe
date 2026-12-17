@@ -109,6 +109,41 @@ def phase2() -> Path:
     return clip
 
 
+def phase3() -> Path:
+    """Google-SSO pass using the persisted Chrome for Testing profile."""
+    OUTPUT.mkdir(parents=True, exist_ok=True)
+    profile = Path.home() / "Library/Application Support/Google/Chrome for Testing"
+    with sync_playwright() as playwright:
+        context = playwright.chromium.launch_persistent_context(
+            str(profile),
+            headless=False,
+            slow_mo=350,
+            viewport=VIEWPORT,
+            record_video_dir=str(OUTPUT),
+            record_video_size=VIEWPORT,
+        )
+        page = context.pages[0] if context.pages else context.new_page()
+        page.goto("https://www.tiktok.com/login/login-or-signup/")
+        print("Cliquez « Continuer avec Google » puis choisissez le compte TechnoInno.")
+        deadline = time.time() + 600
+        logged = False
+        while time.time() < deadline and not logged:
+            time.sleep(3)
+            if "/login" not in page.url and page.url.startswith("https://www.tiktok.com"):
+                logged = profile_logged_in(page)
+        if not logged:
+            sys.exit("Connexion TikTok non détectée dans le délai imparti")
+        page.goto(f"https://www.tiktok.com/@{HANDLE}")
+        page.wait_for_timeout(8000)
+        page.mouse.wheel(0, 400)
+        page.wait_for_timeout(6000)
+        video_path = Path(page.video.path())
+        context.close()
+    clip = OUTPUT / "clip-tiktok.webm"
+    video_path.replace(clip)
+    return clip
+
+
 def assemble() -> Path:
     clips = [OUTPUT / "clip-studio.webm", OUTPUT / "clip-tiktok.webm"]
     missing = [clip for clip in clips if not clip.is_file()]
@@ -134,15 +169,17 @@ def assemble() -> Path:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("phase", choices=("phase1", "phase2", "assemble"))
+    parser.add_argument(
+        "phase", choices=("phase1", "phase2", "phase3", "assemble")
+    )
     parser.add_argument("--job", help="Id du job à publier dans la phase 1")
     args = parser.parse_args()
     if args.phase == "phase1":
         if not args.job:
             sys.exit("phase1 exige --job <id>")
         print("Clip studio :", phase1(args.job))
-    elif args.phase == "phase2":
-        print("Clip TikTok :", phase2())
+    elif args.phase in ("phase2", "phase3"):
+        print("Clip TikTok :", phase2() if args.phase == "phase2" else phase3())
     else:
         assemble()
 
