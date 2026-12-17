@@ -247,15 +247,18 @@ def create_app(
     def tiktok_job_view(job_id: str):
         service = tiktok_job_service(job_id)
         try:
-            return {
-                "caption": service.caption,
-                "privacy_level": service.privacy_level,
-                "mode": "inbox" if service.draft else "direct",
-                "target": service.target,
-                **service.snapshot(),
-            }
+            current = service.reconcile()
+        except TikTokUploadError as error:
+            raise HTTPException(409, str(error)) from None
         finally:
             service.close()
+        return {
+            "caption": service.caption,
+            "privacy_level": service.privacy_level,
+            "mode": "inbox" if service.draft else "direct",
+            "target": service.target,
+            **current,
+        }
 
     @app.post("/api/tiktok/jobs/{job_id}", dependencies=protected)
     def tiktok_job_post(job_id: str, body: TikTokPostInput, response: Response):

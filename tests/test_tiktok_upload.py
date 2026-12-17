@@ -180,6 +180,7 @@ class FakeTikTokHTTP(TikTokHTTP):
                 "failed": "FAILED",
                 "missing": "PUBLISH_TASK_NOT_FOUND",
                 "draft": "SEND_TO_INBOX",
+                "complete": "PUBLISH_COMPLETE",
             }.get(self.mode, "PUBLISHED")
             body = {"data": {"status": state}, "error": {"code": "ok", "message": ""}}
             if state == "PUBLISHED":
@@ -676,6 +677,23 @@ def test_full_inbox_draft_flow(pg_sessions, postgres_engine, tmp_path):
 def _job_id(db, video_id):
     generation_id = db.scalar(select(Video.generation_id).where(Video.id == video_id))
     return db.scalar(select(VideoGeneration.job_id).where(VideoGeneration.id == generation_id))
+
+
+@pytest.mark.postgres
+def test_publish_complete_without_public_post_id_is_terminal(
+    pg_sessions, postgres_engine, tmp_path
+):
+    settings = configured(tiktok_publishing_authorized=True, data_root=tmp_path)
+    _, _, factory = build_pg_fixture(
+        pg_sessions, postgres_engine, tmp_path, settings, mode="complete"
+    )
+    service = factory()
+    result = service.publish()
+    service.close()
+    assert result["status"] == "processed_private"
+    assert result["post_id"] is None
+    assert result["url"] is None
+    assert result["verified"]["tiktok_status"] == "PUBLISH_COMPLETE"
 
 
 @pytest.mark.postgres

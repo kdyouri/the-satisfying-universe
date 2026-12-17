@@ -569,6 +569,13 @@ class TikTokDirectPost:
             raise UploadError("TikTok published without a verifiable post ID; owner attention")
         if remote_state in ("", "PROCESSING_UPLOAD", "PROCESSING_FEED"):
             return current
+        if remote_state not in (
+            "PUBLISHED",
+            "PUBLISH_COMPLETE",
+            "FAILED",
+            "PUBLISH_TASK_NOT_FOUND",
+        ):
+            raise UploadError("Unexpected TikTok post state; owner attention required")
         verified = {
             "tiktok_status": remote_state,
             "privacy": self.privacy_level,
@@ -591,16 +598,19 @@ class TikTokDirectPost:
                     "TikTok no longer tracks this publish task; owner attention required",
                 )
             else:
-                pub.url = (
-                    f"https://www.tiktok.com/@{normalize_handle(self.creator.get('username'))}"
-                    f"/video/{post_id}"
-                )
+                # PUBLISH_COMPLETE is the terminal state TikTok reports; SELF_ONLY
+                # posts carry no publicly available post ID, so the URL stays empty.
                 pub.status = (
                     "processed_private"
                     if self.privacy_level == "SELF_ONLY"
                     else "processed_public"
                 )
                 pub.last_error = None
+                if isinstance(post_id, str) and 1 <= len(post_id) <= 250:
+                    pub.url = (
+                        f"https://www.tiktok.com/@{normalize_handle(self.creator.get('username'))}"
+                        f"/video/{post_id}"
+                    )
         return self.snapshot()
 
     def publish(self):
