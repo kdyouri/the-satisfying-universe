@@ -79,8 +79,11 @@ def phase2() -> Path:
             record_video_size=VIEWPORT,
         )
         page = context.new_page()
-        page.goto("https://www.tiktok.com/login/phone-or-email/email")
-        print(f"Connectez-vous à TikTok dans la fenêtre ouverte (compte @{HANDLE}).")
+        page.goto("https://www.tiktok.com/login/qr")
+        print(
+            f"Scannez le QR code avec l'application TikTok (compte @{HANDLE}) "
+            "et confirmez la connexion."
+        )
         if not wait_for_login(page):
             sys.exit("Connexion TikTok non détectée dans le délai imparti")
         page.goto(f"https://www.tiktok.com/@{HANDLE}")
