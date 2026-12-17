@@ -186,11 +186,43 @@ def phase4() -> Path:
     return clip
 
 
+def phase5(job_id: str) -> Path:
+    """Epilogue: the job page now shows the completed private post (no TikTok login)."""
+    token = os.environ.get("STUDIO_TOKEN")
+    if not token:
+        sys.exit("STUDIO_TOKEN manquant dans l'environnement")
+    OUTPUT.mkdir(parents=True, exist_ok=True)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=False, slow_mo=350)
+        context = browser.new_context(
+            viewport=VIEWPORT,
+            record_video_dir=str(OUTPUT),
+            record_video_size=VIEWPORT,
+        )
+        page = context.new_page()
+        page.goto(ORIGIN + "/login", wait_until="networkidle")
+        page.fill("input[name=password]", token)
+        page.click("button[type=submit]")
+        page.wait_for_url("**/admin")
+        page.goto(f"{ORIGIN}/tiktok/post/{job_id}")
+        page.wait_for_timeout(9000)
+        video_path = Path(page.video.path())
+        context.close()
+        browser.close()
+    clip = OUTPUT / "clip-epilogue.webm"
+    video_path.replace(clip)
+    return clip
+
+
 def assemble() -> Path:
-    clips = [OUTPUT / "clip-studio.webm", OUTPUT / "clip-tiktok.webm"]
-    missing = [clip for clip in clips if not clip.is_file()]
-    if missing:
-        sys.exit(f"Clips manquants : {', '.join(m.name for m in missing)}")
+    candidates = (
+        OUTPUT / "clip-studio.webm",
+        OUTPUT / "clip-tiktok.webm",
+        OUTPUT / "clip-epilogue.webm",
+    )
+    clips = [clip for clip in candidates if clip.is_file()]
+    if not clips:
+        sys.exit("Aucun clip enregistré")
     listing = OUTPUT / "clips.txt"
     listing.write_text("\n".join(f"file '{clip}'" for clip in clips))
     target = OUTPUT / "tiktok-demo.mp4"
@@ -212,7 +244,7 @@ def assemble() -> Path:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "phase", choices=("phase1", "phase2", "phase3", "phase4", "assemble")
+        "phase", choices=("phase1", "phase2", "phase3", "phase4", "phase5", "assemble")
     )
     parser.add_argument("--job", help="Id du job à publier dans la phase 1")
     args = parser.parse_args()
@@ -223,6 +255,10 @@ def main():
     elif args.phase in ("phase2", "phase3", "phase4"):
         clip = {"phase2": phase2, "phase3": phase3, "phase4": phase4}[args.phase]()
         print("Clip TikTok :", clip)
+    elif args.phase == "phase5":
+        if not args.job:
+            sys.exit("phase5 exige --job <id>")
+        print("Clip épilogue :", phase5(args.job))
     else:
         assemble()
 
