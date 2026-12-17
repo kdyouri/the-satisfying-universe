@@ -127,10 +127,16 @@ def phase3() -> Path:
         print("Cliquez « Continuer avec Google » puis choisissez le compte TechnoInno.")
         deadline = time.time() + 600
         logged = False
-        while time.time() < deadline and not logged:
+        while time.time() < deadline:
             time.sleep(3)
-            if "/login" not in page.url and page.url.startswith("https://www.tiktok.com"):
-                logged = profile_logged_in(page)
+            if "/login" in page.url:
+                continue
+            # The main page left the login screen: verify the session once,
+            # then return to the login page if the session is not established.
+            logged = profile_logged_in(page)
+            if logged:
+                break
+            page.goto("https://www.tiktok.com/login/login-or-signup/")
         if not logged:
             sys.exit("Connexion TikTok non détectée dans le délai imparti")
         page.goto(f"https://www.tiktok.com/@{HANDLE}")
