@@ -66,7 +66,16 @@ def phase1(job_id: str) -> Path:
         video_path = Path(page.video.path())
         context.close()
         browser.close()
-    return video_path
+    clip = OUTPUT / "clip-studio.webm"
+    video_path.replace(clip)
+    return clip
+
+
+def profile_logged_in(page) -> bool:
+    """A signed-out visitor sees the sidebar 'Se connecter' button on profiles."""
+    page.goto(f"https://www.tiktok.com/@{HANDLE}", wait_until="domcontentloaded")
+    page.wait_for_timeout(4000)
+    return page.locator("text=Se connecter").count() == 0
 
 
 def phase2() -> Path:
@@ -79,27 +88,32 @@ def phase2() -> Path:
             record_video_size=VIEWPORT,
         )
         page = context.new_page()
-        page.goto("https://www.tiktok.com/login/qr")
-        print(
-            f"Scannez le QR code avec l'application TikTok (compte @{HANDLE}) "
-            "et confirmez la connexion."
-        )
-        if not wait_for_login(page):
+        deadline = time.time() + 600
+        logged = False
+        while time.time() < deadline and not logged:
+            page.goto("https://www.tiktok.com/login/qr")
+            print("Scannez le QR code avec l'application TikTok et confirmez la connexion.")
+            while time.time() < deadline and "/login" in page.url:
+                time.sleep(2)
+            logged = profile_logged_in(page)
+        if not logged:
             sys.exit("Connexion TikTok non détectée dans le délai imparti")
-        page.goto(f"https://www.tiktok.com/@{HANDLE}")
         page.wait_for_timeout(8000)
         page.mouse.wheel(0, 400)
         page.wait_for_timeout(6000)
         video_path = Path(page.video.path())
         context.close()
         browser.close()
-    return video_path
+    clip = OUTPUT / "clip-tiktok.webm"
+    video_path.replace(clip)
+    return clip
 
 
 def assemble() -> Path:
-    clips = sorted(OUTPUT.glob("phase*.webm"))
-    if not clips:
-        sys.exit("Aucun clip enregistré")
+    clips = [OUTPUT / "clip-studio.webm", OUTPUT / "clip-tiktok.webm"]
+    missing = [clip for clip in clips if not clip.is_file()]
+    if missing:
+        sys.exit(f"Clips manquants : {', '.join(m.name for m in missing)}")
     listing = OUTPUT / "clips.txt"
     listing.write_text("\n".join(f"file '{clip}'" for clip in clips))
     target = OUTPUT / "tiktok-demo.mp4"
