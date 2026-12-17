@@ -129,12 +129,12 @@ class FakeTikTokHTTP(TikTokHTTP):
             return FakeResponse(
                 200,
                 {
-                    "data": {
-                        "access_token": "fresh-access",
-                        "expires_in": 7200,
-                        "refresh_token": "rotated-refresh",
-                    },
-                    "error": {"code": "ok", "message": ""},
+                    "access_token": "fresh-access",
+                    "expires_in": 7200,
+                    "open_id": "open-id-123",
+                    "scope": "user.info.basic,video.publish",
+                    "token_type": "Bearer",
+                    "refresh_token": "rotated-refresh",
                 },
             )
         if url.endswith("/inbox/video/init/"):
@@ -493,6 +493,28 @@ def test_workflow_tiktok_failure_records_alert_without_failing_job(local_engine,
         alert = db.scalar(select(Alert).where(Alert.kind == "tiktok_owner_attention"))
         assert alert is not None
         assert job.status != "cancelled"
+
+
+def test_token_data_parses_flat_tiktok_token_response():
+    ok = FakeResponse(
+        200,
+        {
+            "access_token": "new-access",
+            "expires_in": 7200,
+            "refresh_token": "maybe-rotated",
+            "scope": "user.info.basic,video.publish",
+        },
+    )
+    assert TikTokHTTP.token_data(ok)["access_token"] == "new-access"
+    refused = FakeResponse(200, {"error": "invalid_grant", "error_description": "stale token"})
+    with pytest.raises(UploadError, match="invalid_grant"):
+        TikTokHTTP.token_data(refused)
+    missing = FakeResponse(200, {"error": {"code": "ok"}, "message": "unexpected"})
+    with pytest.raises(UploadError, match="did not return an access token"):
+        TikTokHTTP.token_data(missing)
+    broken = FakeResponse(500, {})
+    with pytest.raises(UploadError, match="TikTok HTTP 500"):
+        TikTokHTTP.token_data(broken)
 
 
 def build_pg_fixture(pg_sessions, postgres_engine, tmp_path, settings, mode="success", draft=False):

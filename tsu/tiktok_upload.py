@@ -100,6 +100,28 @@ class TikTokHTTP:
         return value["data"]
 
     @staticmethod
+    def token_data(response):
+        """TikTok's token endpoint answers with a flat JSON, not a data envelope."""
+        if response.status_code not in (200, 201):
+            raise UploadError(f"TikTok HTTP {response.status_code}")
+        try:
+            payload = response.json()
+            if not isinstance(payload, dict):
+                raise ValueError
+        except ValueError:
+            raise UploadError(
+                "TikTok returned an invalid token response; retry verification"
+            ) from None
+        error = payload.get("error")
+        if isinstance(error, str) and error not in ("", "ok", "none"):
+            raise UploadError(f"TikTok refused the token request ({error})")
+        if isinstance(error, dict) and error.get("code") not in (None, "", "ok"):
+            raise UploadError(f"TikTok refused the token request ({error.get('code')})")
+        if not isinstance(payload.get("access_token"), str) or not payload["access_token"]:
+            raise UploadError("TikTok did not return an access token; reconnect TikTok")
+        return payload
+
+    @staticmethod
     def upload_url(value):
         expected = urlsplit("https://open-upload.tiktokapis.com/video/")
         actual = urlsplit(value)
@@ -293,7 +315,7 @@ class TikTokDirectPost:
         self.account_id = account_id
 
     def refresh(self, raw):
-        result = self.http.data(
+        result = self.http.token_data(
             self.http.request(
                 "POST",
                 self.http.endpoints.token,
@@ -306,8 +328,6 @@ class TikTokDirectPost:
                 },
             )
         )
-        if not isinstance(result.get("access_token"), str) or not result["access_token"]:
-            raise UploadError("TikTok did not return an access token; reconnect TikTok")
         return result
 
     def snapshot(self):
