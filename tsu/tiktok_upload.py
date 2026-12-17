@@ -405,9 +405,24 @@ class TikTokDirectPost:
             )
         data = self.http.data(response)
         publish_id, upload_url = data.get("publish_id"), data.get("upload_url")
+
+        def reject_locally(reason: str) -> UploadError:
+            # The initiation response was fully received and rejected by a local
+            # check: no bytes were sent, so a corrected retry may initiate again.
+            with self.sessions.begin() as db:
+                state = db.get(SystemSetting, self.operation_key, with_for_update=True)
+                pub = db.get(Publication, state.value["publication_id"], with_for_update=True)
+                pub.status = "prepared"
+                pub.last_error = reason
+            return UploadError(reason)
+
         if not isinstance(publish_id, str) or not 1 <= len(publish_id) <= 250:
-            raise UploadError("TikTok did not return a usable publish ID; no upload started")
-        return publish_id, self.http.upload_url(upload_url or "")
+            raise reject_locally("TikTok did not return a usable publish ID; no upload started")
+        try:
+            validated = self.http.upload_url(upload_url or "")
+        except UploadError as error:
+            raise reject_locally(str(error)) from None
+        return publish_id, validated
 
     def upload(self):
         with tiktok_lock(self.engine):
