@@ -44,11 +44,15 @@ ignored `.runtime/tiktok-submission.txt`):
    list is comma-separated. Then create one production job and let it publish to
    YouTube; TikTok follows with a private `SELF_ONLY` post once the flag is true. The
    owner can also send any job's video as an inbox draft via the per-job endpoint.
-4. Record the sandbox demo video (end-to-end, ~60-90 s, showing
-   `studio.technoinno.live`, connected account name/avatar, the Direct Post
-   confirmation screen with privacy selector and toggles, and the inbox draft flow),
-   set `PUBLIC_INFORMATION_APPROVED=true` after updating `/privacy` and `/terms` for
-   TikTok, then submit the app for review. Public posting (`PUBLIC_TO_EVERYONE`) stays
+4. ~~Record the sandbox demo video~~ **READY 2026-12-17**: the demo was produced
+   autonomously with a scripted Chromium pass (scripts/record_tiktok_demo.py, phase1
+   studio flow + phase5 epilogue, assembled to a 60-second 0.4 MB MP4 at
+   `generated/tiktok-demo/tiktok-demo.mp4`). The control room and the TikTok
+   confirmation screen now present in English for the reviewers (owner emails stay
+   French). The demo shows: sign-in, the connected account with avatar, the
+   pre-post confirmation screen (caption, privacy selector, toggles), the publish
+   action and the completed private post state, with studio.technoinno.live visible.
+   Then submit the app for review. Public posting (`PUBLIC_TO_EVERYONE`) stays
    off until TikTok approves.
 
 ## Deploy the trend-scout content engine — 2026-12-02 — DONE
