@@ -1,0 +1,134 @@
+"""Record the TikTok audit demo video from the live studio.
+
+Phases:
+  phase1    Autonomous studio pass: login, dashboard, confirmation screen, publish.
+  phase2    Interactive TikTok pass: the owner signs in once, then the private
+            post profile is shown.
+  assemble  Concatenate the recorded webm clips into one MP4 under 50 MB.
+
+Secrets come from the environment (STUDIO_TOKEN); nothing is printed.
+"""
+
+import argparse
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright
+
+ORIGIN = os.environ.get("STUDIO_ORIGIN", "https://studio.technoinno.live")
+HANDLE = os.environ.get("TIKTOK_HANDLE", "technoinno0")
+OUTPUT = Path(os.environ.get("DEMO_DIR", "generated/tiktok-demo"))
+VIEWPORT = {"width": 1280, "height": 800}
+
+
+def wait_for_login(page, timeout_seconds=600):
+    """Wait until the owner finished the TikTok sign-in inside the visible browser."""
+    deadline = time.time() + timeout_seconds
+    while time.time() < deadline:
+        if "/login" not in page.url and page.url.startswith("https://www.tiktok.com"):
+            return True
+        time.sleep(2)
+    return False
+
+
+def phase1(job_id: str) -> Path:
+    token = os.environ.get("STUDIO_TOKEN")
+    if not token:
+        sys.exit("STUDIO_TOKEN manquant dans l'environnement")
+    OUTPUT.mkdir(parents=True, exist_ok=True)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=False, slow_mo=350)
+        context = browser.new_context(
+            viewport=VIEWPORT,
+            record_video_dir=str(OUTPUT),
+            record_video_size=VIEWPORT,
+        )
+        page = context.new_page()
+        page.goto(ORIGIN + "/login", wait_until="networkidle")
+        page.locator("input[name=csrf]").get_attribute("value")
+        page.fill("input[name=password]", token)
+        page.click("button[type=submit]")
+        page.wait_for_url("**/admin")
+        page.wait_for_timeout(2500)
+        page.locator("text=TikTok · TechnoInno").first.scroll_into_view_if_needed()
+        page.wait_for_timeout(4000)
+        page.click(f"a[href='/tiktok/post/{job_id}']")
+        page.wait_for_url("**/tiktok/post/**")
+        page.wait_for_timeout(5000)
+        page.select_option("select[name=privacy]", "SELF_ONLY")
+        page.wait_for_timeout(2500)
+        page.click("button[type=submit]")
+        page.wait_for_url("**posted=1**", timeout=120000)
+        page.wait_for_timeout(8000)
+        video_path = Path(page.video.path())
+        context.close()
+        browser.close()
+    return video_path
+
+
+def phase2() -> Path:
+    OUTPUT.mkdir(parents=True, exist_ok=True)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=False, slow_mo=350)
+        context = browser.new_context(
+            viewport=VIEWPORT,
+            record_video_dir=str(OUTPUT),
+            record_video_size=VIEWPORT,
+        )
+        page = context.new_page()
+        page.goto("https://www.tiktok.com/login/phone-or-email/email")
+        print(f"Connectez-vous à TikTok dans la fenêtre ouverte (compte @{HANDLE}).")
+        if not wait_for_login(page):
+            sys.exit("Connexion TikTok non détectée dans le délai imparti")
+        page.goto(f"https://www.tiktok.com/@{HANDLE}")
+        page.wait_for_timeout(8000)
+        page.mouse.wheel(0, 400)
+        page.wait_for_timeout(6000)
+        video_path = Path(page.video.path())
+        context.close()
+        browser.close()
+    return video_path
+
+
+def assemble() -> Path:
+    clips = sorted(OUTPUT.glob("phase*.webm"))
+    if not clips:
+        sys.exit("Aucun clip enregistré")
+    listing = OUTPUT / "clips.txt"
+    listing.write_text("\n".join(f"file '{clip}'" for clip in clips))
+    target = OUTPUT / "tiktok-demo.mp4"
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(listing),
+            "-vf", "scale=1280:800,fps=30", "-c:v", "libx264", "-crf", "28",
+            "-movflags", "+faststart", "-an", str(target),
+        ],
+        check=True,
+    )
+    size = target.stat().st_size
+    if size > 50 * 1024 * 1024:
+        sys.exit(f"La vidéo dépasse 50 Mo ({size} octets) ; augmentez le crf")
+    print(f"Vidéo prête : {target} ({size / 1024 / 1024:.1f} Mo)")
+    return target
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("phase", choices=("phase1", "phase2", "assemble"))
+    parser.add_argument("--job", help="Id du job à publier dans la phase 1")
+    args = parser.parse_args()
+    if args.phase == "phase1":
+        if not args.job:
+            sys.exit("phase1 exige --job <id>")
+        print("Clip studio :", phase1(args.job))
+    elif args.phase == "phase2":
+        print("Clip TikTok :", phase2())
+    else:
+        assemble()
+
+
+if __name__ == "__main__":
+    main()
