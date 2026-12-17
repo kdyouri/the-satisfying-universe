@@ -109,6 +109,22 @@ def phase2() -> Path:
     return clip
 
 
+def wait_for_tiktok_session(page, deadline) -> bool:
+    """Poll the main page; verify the session once per navigation away from /login."""
+    logged = False
+    while time.time() < deadline:
+        time.sleep(3)
+        if "/login" in page.url:
+            continue
+        # The main page left the login screen: verify the session once, then
+        # return to the login page if the session is not established.
+        logged = profile_logged_in(page)
+        if logged:
+            break
+        page.goto("https://www.tiktok.com/login/login-or-signup/")
+    return logged
+
+
 def phase3() -> Path:
     """Google-SSO pass using the persisted Chrome for Testing profile."""
     OUTPUT.mkdir(parents=True, exist_ok=True)
@@ -125,19 +141,39 @@ def phase3() -> Path:
         page = context.pages[0] if context.pages else context.new_page()
         page.goto("https://www.tiktok.com/login/login-or-signup/")
         print("Cliquez « Continuer avec Google » puis choisissez le compte TechnoInno.")
-        deadline = time.time() + 600
-        logged = False
-        while time.time() < deadline:
-            time.sleep(3)
-            if "/login" in page.url:
-                continue
-            # The main page left the login screen: verify the session once,
-            # then return to the login page if the session is not established.
-            logged = profile_logged_in(page)
-            if logged:
-                break
-            page.goto("https://www.tiktok.com/login/login-or-signup/")
-        if not logged:
+        if not wait_for_tiktok_session(page, time.time() + 600):
+            sys.exit("Connexion TikTok non détectée dans le délai imparti")
+        page.goto(f"https://www.tiktok.com/@{HANDLE}")
+        page.wait_for_timeout(8000)
+        page.mouse.wheel(0, 400)
+        page.wait_for_timeout(6000)
+        video_path = Path(page.video.path())
+        context.close()
+    clip = OUTPUT / "clip-tiktok.webm"
+    video_path.replace(clip)
+    return clip
+
+
+def phase4() -> Path:
+    """Native TikTok email/password pass on the persisted profile (no Google)."""
+    OUTPUT.mkdir(parents=True, exist_ok=True)
+    profile = Path.home() / "Library/Application Support/Google/Chrome for Testing"
+    with sync_playwright() as playwright:
+        context = playwright.chromium.launch_persistent_context(
+            str(profile),
+            headless=False,
+            slow_mo=350,
+            viewport=VIEWPORT,
+            record_video_dir=str(OUTPUT),
+            record_video_size=VIEWPORT,
+        )
+        page = context.pages[0] if context.pages else context.new_page()
+        page.goto("https://www.tiktok.com/login/phone-or-email/email")
+        print(
+            "Entrez l'email puis le mot de passe TikTok de @technoinno0 dans la fenêtre "
+            "(les codes de vérification se lisent sur votre téléphone ou votre Chrome habituel)."
+        )
+        if not wait_for_tiktok_session(page, time.time() + 900):
             sys.exit("Connexion TikTok non détectée dans le délai imparti")
         page.goto(f"https://www.tiktok.com/@{HANDLE}")
         page.wait_for_timeout(8000)
@@ -176,7 +212,7 @@ def assemble() -> Path:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "phase", choices=("phase1", "phase2", "phase3", "assemble")
+        "phase", choices=("phase1", "phase2", "phase3", "phase4", "assemble")
     )
     parser.add_argument("--job", help="Id du job à publier dans la phase 1")
     args = parser.parse_args()
@@ -184,8 +220,9 @@ def main():
         if not args.job:
             sys.exit("phase1 exige --job <id>")
         print("Clip studio :", phase1(args.job))
-    elif args.phase in ("phase2", "phase3"):
-        print("Clip TikTok :", phase2() if args.phase == "phase2" else phase3())
+    elif args.phase in ("phase2", "phase3", "phase4"):
+        clip = {"phase2": phase2, "phase3": phase3, "phase4": phase4}[args.phase]()
+        print("Clip TikTok :", clip)
     else:
         assemble()
 
