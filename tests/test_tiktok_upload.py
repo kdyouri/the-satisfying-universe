@@ -153,6 +153,11 @@ class FakeTikTokHTTP(TikTokHTTP):
             self.init_calls += 1
             if self.mode == "init_error":
                 return FakeResponse(200, {"error": {"code": "rate_limit_exceeded"}})
+            if self.mode == "init_refused" and self.init_calls == 1:
+                return FakeResponse(
+                    403,
+                    {"error": {"code": "unaudited_client_can_only_post_to_private_accounts"}},
+                )
             return FakeResponse(
                 200,
                 {
@@ -174,7 +179,7 @@ class FakeTikTokHTTP(TikTokHTTP):
                 "failed": "FAILED",
                 "missing": "PUBLISH_TASK_NOT_FOUND",
                 "draft": "SEND_TO_INBOX",
-            }[self.mode]
+            }.get(self.mode, "PUBLISHED")
             body = {"data": {"status": state}, "error": {"code": "ok", "message": ""}}
             if state == "PUBLISHED":
                 body["data"]["publically_available_post_id"] = "7300000000000000001"
@@ -692,6 +697,27 @@ def test_tiktok_failure_is_recorded_for_owner(pg_sessions, postgres_engine, tmp_
         publication = db.scalar(select(Publication))
         assert publication.status == "processing_failed"
         assert "owner attention" in publication.last_error
+
+
+@pytest.mark.postgres
+def test_init_refusal_returns_to_retryable_state(pg_sessions, postgres_engine, tmp_path):
+    settings = configured(tiktok_publishing_authorized=True, data_root=tmp_path)
+    _, _, factory = build_pg_fixture(
+        pg_sessions, postgres_engine, tmp_path, settings, mode="init_refused"
+    )
+    service = factory()
+    with pytest.raises(UploadError, match="unaudited_client"):
+        service.publish()
+    service.close()
+    with make_sessions(postgres_engine)() as db:
+        publication = db.scalar(select(Publication))
+        assert publication.status == "prepared"
+        assert "unaudited_client" in publication.last_error
+    # A corrected retry may initiate again instead of hitting the ambiguous guard.
+    retry = factory()
+    result = retry.publish()
+    retry.close()
+    assert result["status"] == "processed_private"
 
 
 @pytest.mark.postgres

@@ -367,7 +367,26 @@ class TikTokDirectPost:
                 "post_info": plan["post_info"],
                 "source_info": source_info,
             }
-        data = self.http.data(self.http.request("POST", endpoint, json=body))
+        response = self.http.request("POST", endpoint, json=body)
+        if response.status_code not in (200, 201):
+            # A definitive TikTok refusal created no publish task; the initiation is
+            # not ambiguous, so the saved intent returns to a retryable state.
+            reason = ""
+            try:
+                value = response.json()["error"]["code"]
+                if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_]{1,80}", value):
+                    reason = value
+            except (ValueError, KeyError, TypeError):
+                pass
+            with self.sessions.begin() as db:
+                state = db.get(SystemSetting, self.operation_key, with_for_update=True)
+                pub = db.get(Publication, state.value["publication_id"], with_for_update=True)
+                pub.status = "prepared"
+                pub.last_error = f"TikTok refused the initiation ({reason or response.status_code})"
+            raise UploadError(
+                f"TikTok refused the initiation ({reason or response.status_code})"
+            )
+        data = self.http.data(response)
         publish_id, upload_url = data.get("publish_id"), data.get("upload_url")
         if not isinstance(publish_id, str) or not 1 <= len(publish_id) <= 250:
             raise UploadError("TikTok did not return a usable publish ID; no upload started")
