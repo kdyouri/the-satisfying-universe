@@ -426,7 +426,9 @@ def create_app(
             + f"<p>{state_line}</p></section>"
             + "<section><h2 style='font-size:16px'>Légende proposée</h2>"
             + f"<pre>{caption}</pre></section>"
-            + f"{form}</main></body></html>"
+            + f"{form}"
+            + "<footer style='margin-top:26px;color:#8ba3bf;font-size:14px'>"
+            + "studio.technoinno.live · TechnoInno Studio</footer></main></body></html>"
         )
         return HTMLResponse(html)
 
