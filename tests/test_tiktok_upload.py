@@ -568,6 +568,22 @@ def test_tiktok_confirmation_page_renders_for_owner(local_engine, tmp_path):
 
 
 @pytest.mark.postgres
+def test_self_only_choice_is_allowed_for_public_target_jobs(
+    pg_sessions, postgres_engine, tmp_path
+):
+    settings = configured(tiktok_publishing_authorized=True, data_root=tmp_path)
+    cipher = Fernet(settings.token_encryption_key.get_secret_value().encode())
+    with pg_sessions.begin() as db:
+        job, video, _ = seed_job(db, tmp_path, job_key="public-self-only", visibility="public")
+        seed_tiktok_account(db, cipher)
+    service = job_service(settings, postgres_engine, job, video)
+    result = service.publish()
+    service.close()
+    assert result["status"] == "processed_private"
+    assert result["privacy_level"] == "SELF_ONLY"
+
+
+@pytest.mark.postgres
 def test_confirmation_page_publishes_with_owner_choices(pg_sessions, postgres_engine, tmp_path):
     settings = configured(tiktok_publishing_authorized=True, data_root=tmp_path)
     cipher = Fernet(settings.token_encryption_key.get_secret_value().encode())

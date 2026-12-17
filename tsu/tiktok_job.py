@@ -167,7 +167,11 @@ class TikTokJob(TikTokDirectPost):
                 and bool(job.payload.get("result", {}).get("rejection_fallback"))
             )
             if (not check and not fallback) or not (
-                account.approved_for_publication or self.target == "private"
+                account.approved_for_publication
+                or self.target == "private"
+                # A SELF_ONLY post discloses nothing: the owner confirmation screen
+                # may offer it even while the YouTube target stays public.
+                or self.privacy_level == "SELF_ONLY"
             ):
                 raise UploadError(
                     "Approved quality and TikTok account authorization are required"
