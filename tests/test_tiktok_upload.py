@@ -191,7 +191,7 @@ class FakeTikTokHTTP(TikTokHTTP):
         raise AssertionError(f"Unexpected simulated request {method} {url}")
 
 
-def job_service(settings, engine, job, video, http=None, draft=False):
+def job_service(settings, engine, job, video, http=None, draft=False, privacy_level=None):
     return TikTokJob(
         settings,
         engine,
@@ -199,6 +199,7 @@ def job_service(settings, engine, job, video, http=None, draft=False):
         {"video_id": video.id, "sha256": video.sha256},
         http=http,
         draft=draft,
+        privacy_level=privacy_level,
     )
 
 
@@ -572,11 +573,12 @@ def test_self_only_choice_is_allowed_for_public_target_jobs(
     pg_sessions, postgres_engine, tmp_path
 ):
     settings = configured(tiktok_publishing_authorized=True, data_root=tmp_path)
-    cipher = Fernet(settings.token_encryption_key.get_secret_value().encode())
-    with pg_sessions.begin() as db:
-        job, video, _ = seed_job(db, tmp_path, job_key="public-self-only", visibility="public")
-        seed_tiktok_account(db, cipher)
-    service = job_service(settings, postgres_engine, job, video)
+    _, _, factory = build_pg_fixture(
+        pg_sessions, postgres_engine, tmp_path, settings, visibility="public"
+    )
+    service = factory()
+    # The confirmation screen applies the owner's SELF_ONLY choice before planning.
+    service.privacy_level = "SELF_ONLY"
     result = service.publish()
     service.close()
     assert result["status"] == "processed_private"
@@ -633,10 +635,13 @@ def test_confirmation_page_publishes_with_owner_choices(pg_sessions, postgres_en
     assert post_info["is_aigc"] is True
 
 
-def build_pg_fixture(pg_sessions, postgres_engine, tmp_path, settings, mode="success", draft=False):
+def build_pg_fixture(
+    pg_sessions, postgres_engine, tmp_path, settings, mode="success", draft=False,
+    visibility="private",
+):
     cipher = Fernet(settings.token_encryption_key.get_secret_value().encode())
     with pg_sessions.begin() as db:
-        job, video, digest = seed_job(db, tmp_path)
+        job, video, digest = seed_job(db, tmp_path, visibility=visibility)
         seed_tiktok_account(db, cipher)
     http = FakeTikTokHTTP(mode=mode)
 
