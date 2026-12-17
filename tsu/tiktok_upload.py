@@ -131,7 +131,6 @@ class TikTokHTTP:
 
     @staticmethod
     def upload_url(value):
-        expected = urlsplit("https://open-upload.tiktokapis.com/video/")
         actual = urlsplit(value)
         loopback = actual.scheme == "http" and actual.hostname in ("127.0.0.1", "localhost")
         official = actual.scheme == "https" and (
@@ -144,7 +143,7 @@ class TikTokHTTP:
             loopback
             or (
                 official
-                and actual.path == expected.path
+                and actual.path
                 and not actual.fragment
                 and not actual.username
                 and not actual.password
