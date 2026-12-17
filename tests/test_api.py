@@ -112,8 +112,8 @@ def test_readiness_caps_and_admin(client):
     admin = client.get("/admin")
     assert admin.status_code == 200
     assert "Not connected" in admin.text
-    assert "Production programmée désactivée" in admin.text
-    assert "son IA natif" in admin.text
+    assert "Scheduled production disabled" in admin.text
+    assert "with AI audio" in admin.text
     assert TOKEN not in admin.text
     assert "no-store" in admin.headers["cache-control"]
 
@@ -135,10 +135,10 @@ def test_admin_page_lists_unresolved_alerts(client, local_engine):
     assert "attend votre avis" in admin.text
     assert "Production job-9: needs review" in admin.text
     assert "awaiting_owner_review" in admin.text
-    assert "Aucune alerte en cours" not in admin.text
-    assert "<th>Quand</th>" in admin.text and "<th>Travail</th>" in admin.text
+    assert "No open alerts" not in admin.text
+    assert "<th>When</th>" in admin.text and "<th>Work</th>" in admin.text
     assert admin.text.count("<tr>") >= 2
-    assert "Marquer traitée" in admin.text
+    assert "Mark resolved" in admin.text
 
 
 def test_alert_resolve_api_hides_from_list(client, local_engine):
@@ -158,7 +158,7 @@ def test_alert_resolve_api_hides_from_list(client, local_engine):
     assert client.get("/api/alerts").json() == []
     assert client.post("/api/alerts/missing/resolve").status_code == 404
     admin = client.get("/admin")
-    assert "Aucune alerte en cours" in admin.text
+    assert "No open alerts" in admin.text
 
 
 def test_browser_alert_resolve_requires_csrf_and_redirects(local_engine):
@@ -194,7 +194,7 @@ def test_browser_alert_resolve_requires_csrf_and_redirects(local_engine):
         follow_redirects=False,
     )
     assert response.status_code == 303 and response.headers["location"] == "/admin"
-    assert "Aucune alerte en cours" in client.get("/admin", headers={"Accept": "text/html"}).text
+    assert "No open alerts" in client.get("/admin", headers={"Accept": "text/html"}).text
 
 
 def test_alert_work_column_links_to_video_or_channel(local_engine):
@@ -231,9 +231,9 @@ def test_alert_work_column_links_to_video_or_channel(local_engine):
             )
         page = client.get("/admin").text
         assert "https://studio.youtube.com/video/abcVideoID12/edit" in page
-        assert "Ouvrir la vidéo" in page
+        assert "Open the video" in page
         assert "https://studio.youtube.com/channel/UC8DbuevZRxVTWxltG9oDFRw/videos/short" in page
-        assert "Chaîne · Shorts" in page
+        assert "Channel · Shorts" in page
         assert "/api/jobs/" not in page
 
 
@@ -256,10 +256,10 @@ def test_admin_alerts_pagination(client, local_engine):
                 )
             )
     first = client.get("/admin")
-    assert "Page 1 sur 2" in first.text and "Suivantes" in first.text
+    assert "Page 1 of 2" in first.text and "Next" in first.text
     assert "job-0: needs review" in first.text and "job-20: needs review" not in first.text
     second = client.get("/admin?page=2")
-    assert "Précédentes" in second.text and "Suivantes" not in second.text
+    assert "Previous" in second.text and "Next" not in second.text
     assert "job-20: needs review" in second.text
 
 

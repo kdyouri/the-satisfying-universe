@@ -224,12 +224,18 @@ def assemble() -> Path:
     if not clips:
         sys.exit("Aucun clip enregistré")
     listing = OUTPUT / "clips.txt"
-    listing.write_text("\n".join(f"file '{clip}'" for clip in clips))
+    listing.write_text("\n".join(f"file '{clip.resolve()}'" for clip in clips))
     target = OUTPUT / "tiktok-demo.mp4"
+    inputs = []
+    for clip in clips:
+        inputs.extend(["-i", str(clip.resolve())])
+    streams = "".join(f"[{index}:v]" for index in range(len(clips)))
     subprocess.run(
         [
-            "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(listing),
-            "-vf", "scale=1280:800,fps=30", "-c:v", "libx264", "-crf", "28",
+            "ffmpeg", "-y", *inputs,
+            "-filter_complex",
+            f"{streams}concat=n={len(clips)}:v=1:a=0,scale=1280:800,fps=30[v]",
+            "-map", "[v]", "-c:v", "libx264", "-crf", "28",
             "-movflags", "+faststart", "-an", str(target),
         ],
         check=True,

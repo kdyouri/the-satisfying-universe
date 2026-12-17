@@ -432,4 +432,4 @@ def test_admin_page_lists_pending_candidates(local_engine):
     assert response.status_code == 200
     assert "desk_restoration" in response.text
     assert "/trends/candidates/" in response.text
-    assert "Recherche de tendances" in response.text
+    assert "Trend research" in response.text

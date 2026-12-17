@@ -551,7 +551,7 @@ def test_tiktok_confirmation_page_renders_for_owner(local_engine, tmp_path):
         page = client.get(f"/tiktok/post/{job.id}")
         assert page.status_code == 200
         assert EN_TITLE in page.text
-        assert "Publier sur TikTok" in page.text
+        assert "Post to TikTok" in page.text
         assert 'value="SELF_ONLY"' in page.text
         assert "tiktokcdn.com" in page.text
         assert 'name="csrf"' in page.text
@@ -565,7 +565,7 @@ def test_tiktok_confirmation_page_renders_for_owner(local_engine, tmp_path):
         assert "error=" in redirect.headers["location"]
         follow = client.get(f"/tiktok/post/{job.id}", params={"error": "sqlite guard"})
         assert follow.status_code == 200
-        assert "Échec" in follow.text
+        assert "Failed" in follow.text
 
 
 @pytest.mark.postgres
@@ -625,7 +625,7 @@ def test_confirmation_page_publishes_with_owner_choices(pg_sessions, postgres_en
         assert response.headers["location"].endswith("?posted=1")
         follow = client.get(f"/tiktok/post/{job.id}")
         assert follow.status_code == 200
-        assert "Publié en privé sur TikTok" in follow.text
+        assert "Posted privately on TikTok" in follow.text
     post_info = captured["http"].init_body["post_info"]
     assert post_info["privacy_level"] == "SELF_ONLY"
     assert post_info["disable_comment"] is False

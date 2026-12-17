@@ -56,11 +56,11 @@ class TikTokPostInput(StrictModel):
 
 TIKTOK_PRIVACY_OPTIONS = ("SELF_ONLY", "MUTUAL_FOLLOW_FRIENDS", "PUBLIC_TO_EVERYONE")
 TIKTOK_TOGGLE_LABELS = (
-    ("allow_comment", "disable_comment", "Autoriser les commentaires"),
-    ("allow_duet", "disable_duet", "Autoriser les duos"),
-    ("allow_stitch", "disable_stitch", "Autoriser les remix"),
-    ("brand_content", "brand_content_toggle", "Contenu sponsorisé par une marque"),
-    ("brand_organic", "brand_organic_toggle", "Contenu promotionnel de ma marque"),
+    ("allow_comment", "disable_comment", "Allow comments"),
+    ("allow_duet", "disable_duet", "Allow duets"),
+    ("allow_stitch", "disable_stitch", "Allow stitches"),
+    ("brand_content", "brand_content_toggle", "Paid partnership promoting a brand"),
+    ("brand_organic", "brand_organic_toggle", "Content promoting my own brand"),
 )
 
 
@@ -305,9 +305,9 @@ def create_app(
     TIKTOK_FORM_STATES = ("not_uploaded", "prepared", "starting")
 
     TIKTOK_PAGE_STYLE = (
-        "<!doctype html><html lang='fr'><head><meta charset='utf-8'>"
+        "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-        "<title>Publier sur TikTok · TechnoInno Studio</title><style>"
+        "<title>Post to TikTok · TechnoInno Studio</title><style>"
         "body{margin:0;background:#0c1424;color:#eaf2fb;font:17px/1.6 system-ui,sans-serif}"
         "main{max-width:760px;margin:50px auto;padding:24px}"
         "fieldset,section{background:#152139;border:1px solid #2a3953;border-radius:14px;"
@@ -318,8 +318,8 @@ def create_app(
         "</style></head><body><main>"
     )
     TIKTOK_ERROR_BODY = (
-        "<h1>Publier sur TikTok</h1><p>{detail}</p>"
-        "<p><a href='/admin'>← Retour au studio</a></p></body></html>"
+        "<h1>Post to TikTok</h1><p>{detail}</p>"
+        "<p><a href='/admin'>← Back to the studio</a></p></body></html>"
     )
     FIELD_STYLE = "border:1px solid #2a3953;border-radius:10px"
 
@@ -346,7 +346,7 @@ def create_app(
         avatar = escape(connection.get("avatar_url") or "")
         display = escape(connection.get("display_name") or connection.get("handle") or "")
         creator_block = (
-            f'<img src="{avatar}" alt="avatar du compte" width="56" height="56" '
+            f'<img src="{avatar}" alt="account avatar" width="56" height="56" '
             'style="border-radius:50%;vertical-align:middle;margin-right:14px"> '
             if avatar
             else ""
@@ -354,26 +354,29 @@ def create_app(
         handle = escape(connection.get("handle") or "")
         creator_block += f"<strong>{display}</strong> · @{handle}"
         state_labels = {
-            "not_uploaded": "Pas encore publiée sur TikTok.",
-            "prepared": "Publication préparée ; confirmez ci-dessous.",
-            "starting": "Initialisation en cours…",
-            "uploading": "Téléversement en cours…",
-            "processing_private": "TikTok traite la publication privée…",
-            "processing_inbox": "TikTok traite l'envoi vers l'inbox…",
+            "not_uploaded": "Not posted to TikTok yet.",
+            "prepared": "Publication prepared; confirm below.",
+            "starting": "Initialization in progress…",
+            "uploading": "Uploading…",
+            "processing_private": "TikTok is processing the private post…",
+            "processing_inbox": "TikTok is processing the inbox delivery…",
             "sent_to_inbox": (
-                "Brouillon envoyé dans l'inbox TikTok : terminez-le dans l'application."
+                "Draft delivered to the TikTok inbox: finish it in the app."
             ),
-            "processed_private": "Publié en privé sur TikTok (visible du compte uniquement).",
-            "processed_public": "Publié publiquement sur TikTok.",
-            "processing_failed": "TikTok a signalé un échec : attention requise.",
-            "publication_verification_required": "État TikTok à vérifier : attention requise.",
+            "processed_private": "Posted privately on TikTok (visible to the account only).",
+            "processed_public": "Posted publicly on TikTok.",
+            "processing_failed": "TikTok reported a failure: owner attention required.",
+            "publication_verification_required": (
+                "TikTok state needs verification: owner attention required."
+            ),
         }
         state_line = state_labels.get(current.get("status"), escape(str(current.get("status"))))
         if current.get("last_error"):
             recorded = escape(str(current["last_error"]))
-            state_line += f"<br><small>Erreur enregistrée : {recorded}</small>"
+            state_line += f"<br><small>Recorded error: {recorded}</small>"
         notice = (
-            f'<p style="background:#173342;border-radius:10px;padding:12px">{escape(message)}</p>'
+            f'<p style="background:#173342;border-radius:10px;padding:12px">{escape(message)}'
+            "</p>"
             if message
             else ""
         )
@@ -403,28 +406,28 @@ def create_app(
                 f'<form method="post" action="/tiktok/post/{escape(job_id)}">'
                 f'<input type="hidden" name="csrf" value="{escape(owner.csrf)}">'
                 f'<fieldset style="{FIELD_STYLE}"><legend>Mode</legend>'
-                '<label><input type="radio" name="mode" value="direct" checked> Publier'
-                " directement (privé jusqu'à l'audit TikTok)</label><br>"
-                "<label><input type='radio' name='mode' value='inbox'> Brouillon dans"
-                " l'inbox TikTok (finalisation dans l'application)</label></fieldset>"
-                f'<fieldset style="{FIELD_STYLE}"><legend>Visibilité</legend>'
+                '<label><input type="radio" name="mode" value="direct" checked> Publish'
+                " directly (private until the TikTok audit)</label><br>"
+                "<label><input type='radio' name='mode' value='inbox'> Draft in the"
+                " TikTok inbox (finish it in the app)</label></fieldset>"
+                f'<fieldset style="{FIELD_STYLE}"><legend>Visibility</legend>'
                 f"<select name=\"privacy\">{options}</select>"
-                "<p><small>SELF_ONLY : visible de vous seul. Les autres niveaux exigent "
-                "l'audit TikTok et l'autorisation de publication du compte.</small></p>"
+                "<p><small>SELF_ONLY: visible to you alone. Other levels require the "
+                "TikTok audit and the account publication approval.</small></p>"
                 "</fieldset>"
                 f'<fieldset style="{FIELD_STYLE}"><legend>Interactions</legend>{toggles}'
                 "</fieldset>"
-                '<button type="submit">Publier sur TikTok</button></form>'
+                '<button type="submit">Post to TikTok</button></form>'
             )
         else:
             form = ""
         html = (
             TIKTOK_PAGE_STYLE
-            + "<p><a href='/admin'>← Retour au studio</a></p>"
-            + "<h1>Publier sur TikTok</h1>"
+            + "<p><a href='/admin'>← Back to the studio</a></p>"
+            + "<h1>Post to TikTok</h1>"
             + f"{notice}<section><p>{creator_block}</p>"
             + f"<p>{state_line}</p></section>"
-            + "<section><h2 style='font-size:16px'>Légende proposée</h2>"
+            + "<section><h2 style='font-size:16px'>Proposed caption</h2>"
             + f"<pre>{caption}</pre></section>"
             + f"{form}"
             + "<footer style='margin-top:26px;color:#8ba3bf;font-size:14px'>"
@@ -441,9 +444,9 @@ def create_app(
     ):
         message = ""
         if posted:
-            message = "Publication envoyée : suivez son état ci-dessous."
+            message = "Publication sent: follow its state below."
         elif error:
-            message = f"Échec : {error}"
+            message = f"Failed: {error}"
         return tiktok_confirmation_page(owner, job_id, message=message)
 
     @app.post("/tiktok/post/{job_id}", include_in_schema=False)
@@ -733,8 +736,8 @@ def create_app(
         )
         if not tiktok_ready:
             tiktok_status_line = (
-                "Configuration TikTok incomplète : clés client, handle, origine publique "
-                "et clé de chiffrement sont requis."
+                "TikTok OAuth configuration is incomplete: client keys, handle, "
+                "public origin and encryption key are required."
             )
         else:
             avatar = escape(tiktok_connection.get("avatar_url") or "")
@@ -753,7 +756,7 @@ def create_app(
                 else f"Not connected: @{tiktok_handle}"
             )
             if tiktok_connection["publishing_enabled"]:
-                tiktok_status_line += " · publication autorisée par le propriétaire"
+                tiktok_status_line += " · publishing authorized by the owner"
         tiktok_actions = (
             (
                 '<form action="/auth/tiktok/start" method="post">'
@@ -774,9 +777,9 @@ def create_app(
             ).all()
         tiktok_jobs = "".join(
             f"<li>{escape(job.status)} · <code>{escape(job.id[:8])}</code> — "
-            f'<a href="/tiktok/post/{escape(job.id)}">Confirmation TikTok</a></li>'
+            f'<a href="/tiktok/post/{escape(job.id)}">TikTok confirmation</a></li>'
             for job in finished
-        ) or "<li>Aucune vidéo terminée.</li>"
+        ) or "<li>No finished video yet.</li>"
         actions = (
             (
                 '<form action="/auth/youtube/start" method="post">'
@@ -789,7 +792,7 @@ def create_app(
             if owner.session_hash
             else '<p><a href="/login">Owner sign in</a> to connect YouTube.</p>'
         )
-        upload_message = "Test de téléversement privé : pas encore effectué."
+        upload_message = "Private upload test: not performed yet."
         from tsu.models import Publication, SystemSetting
 
         with sessions() as session:
@@ -799,15 +802,15 @@ def create_app(
             )
             if publication:
                 upload_message = (
-                    "Vidéo publique : traitement terminé."
+                    "Public video: processing finished."
                     if publication.status == "processed_public"
-                    else "Test privé : " + escape(publication.status)
+                    else "Private test: " + escape(publication.status)
                 )
                 if publication.remote_id:
                     url = "https://www.youtube.com/watch?v=" + publication.remote_id
                     upload_message += (
                         f' · <a href="{escape(url)}" target="_blank" rel="noreferrer">'
-                        "Ouvrir la vidéo sur YouTube</a>"
+                        "Open the video on YouTube</a>"
                     )
         translations = "".join(
             f"<tr><td>{escape(label)}</td><td>{escape(FIRST_VIDEO_LOCALIZATIONS[code]['title'])}"
@@ -815,17 +818,17 @@ def create_app(
             for code, label in LANGUAGES.items()
         )
         edit_status = (
-            "Autorisation de mise à jour accordée."
+            "Metadata edit consent granted."
             if connection["metadata_edit_authorized"]
-            else "Pour appliquer les traductions, clique sur Connect YouTube et accorde "
-            "le droit de mise à jour demandé par Google. La connexion actuelle est conservée."
+            else "To apply the translations, click Connect YouTube and grant the edit "
+            "permission requested by Google. The current connection is preserved."
         )
         production = production_status()
         scheduled = (
-            "Production programmée active : " + ", ".join(settings.production_times)
+            "Scheduled production active: " + ", ".join(settings.production_times)
             if settings.enable_daily_scheduler and not production["blockers"]
-            else "Production programmée désactivée. Le parcours est relié ; "
-            "l’essai réel complet et les réglages de lancement restent à valider."
+            else "Scheduled production disabled. The pipeline is wired; the complete live "
+            "trial and the launch settings remain to be validated."
         )
         with sessions() as session:
             pending = session.scalars(
@@ -838,12 +841,12 @@ def create_app(
         history = weights_value.get("history", [])
         latest_weights = history[-1] if history else None
         weights_status = (
-            "Poids actifs à partir du "
+            "Active weights from "
             + escape(latest_weights["effective_from"])
             + " : "
             + escape(json.dumps(latest_weights.get("weights", {}), ensure_ascii=False))
             if latest_weights
-            else "Aucun poids enregistré : sélection équiprobable avec exploration."
+            else "No stored weights: equiprobable selection with exploration."
         )
         trend_rows = (
             "".join(
@@ -852,14 +855,14 @@ def create_app(
                 '<form style="display:inline" '
                 f'action="/trends/candidates/{escape(candidate.id)}/approve" method="post">'
                 f'<input type="hidden" name="csrf" value="{escape(owner.csrf)}">'
-                '<button type="submit">Approuver</button></form> '
+                '<button type="submit">Approve</button></form> '
                 '<form style="display:inline" '
                 f'action="/trends/candidates/{escape(candidate.id)}/reject" method="post">'
                 f'<input type="hidden" name="csrf" value="{escape(owner.csrf)}">'
-                '<button type="submit">Rejeter</button></form></li>'
+                '<button type="submit">Reject</button></form></li>'
                 for candidate in pending
             )
-            or "<li>Aucun candidat en attente.</li>"
+            or "<li>No pending candidates.</li>"
         )
         page_size = 20
         with sessions() as session:
@@ -877,14 +880,14 @@ def create_app(
         pager = ""
         if last_page > 1:
             previous = (
-                f'<a href="/admin?page={page - 1}">Précédentes</a> · ' if page > 1 else ""
+                f'<a href="/admin?page={page - 1}">Previous</a> · ' if page > 1 else ""
             )
             following = (
-                f' · <a href="/admin?page={page + 1}">Suivantes</a>' if page < last_page else ""
+                f' · <a href="/admin?page={page + 1}">Next</a>' if page < last_page else ""
             )
             pager = (
-                f'<p>Page {min(page, last_page)} sur {last_page} · {previous}'
-                f"Alertes les plus récentes d’abord{following}</p>"
+                f"<p>Page {min(page, last_page)} of {last_page} · {previous}"
+                f"Newest alerts first{following}</p>"
             )
         local_zone = ZoneInfo(settings.tz)
         alert_jobs = [job for alert in unresolved if (job := job_id(alert))]
@@ -910,12 +913,12 @@ def create_app(
                 return (
                     f'<a href="https://studio.youtube.com/video/{escape(video)}/edit" '
                     f'title="{escape(video)}" target="_blank" rel="noreferrer">'
-                    "Ouvrir la vidéo</a>"
+                    "Open the video</a>"
                 )
             if shorts_url:
                 return (
                     f'<a href="{escape(shorts_url)}" target="_blank" rel="noreferrer">'
-                    "Chaîne · Shorts</a>"
+                    "Channel · Shorts</a>"
                 )
             return "—"
 
@@ -923,7 +926,7 @@ def create_app(
             action = (
                 f'<form action="/alerts/{escape(alert.id)}/resolve" method="post">'
                 f'<input type="hidden" name="csrf" value="{escape(owner.csrf)}">'
-                '<button type="submit">Marquer traitée</button></form>'
+                '<button type="submit">Mark resolved</button></form>'
             )
             return (
                 "<tr>"
@@ -937,7 +940,7 @@ def create_app(
             )
 
         alert_rows = "".join(alert_row(alert) for alert in unresolved) or (
-            '<tr><td colspan="5">Aucune alerte en cours.</td></tr>'
+            '<tr><td colspan="5">No open alerts.</td></tr>'
         )
         return HTMLResponse(
             template.replace("{{jobs}}", jobs or "<li>No jobs yet</li>")
@@ -963,9 +966,9 @@ def create_app(
             .replace(
                 "{{email_alert_status}}",
                 (
-                    "Alertes par courriel actives."
+                    "Email alerts active."
                     if data["email_alerts"]["ready"]
-                    else "Alertes par courriel préparées ; accès d’envoi à configurer."
+                    else "Email alerts prepared; sending access to configure."
                 ),
             )
             .replace("{{owner_actions}}", actions),
