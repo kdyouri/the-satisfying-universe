@@ -30,6 +30,7 @@ from tsu.tiktok_upload import (
     TikTokEndpoints,
     TikTokHTTP,
     UploadError,
+    chunk_split,
     weighted_length,
 )
 from tsu.workflow import VERSION
@@ -322,6 +323,16 @@ def test_plan_rejects_missing_asset_and_bad_caption(tmp_path):
         TikTokDirectPost(settings, object(), asset, "").plan()
 
 
+def test_chunk_split_follows_tiktok_rules():
+    # A video under 5 MiB is sent whole.
+    assert chunk_split(500_000) == (500_000, 1)
+    # 5-64 MiB: one chunk sized to the video.
+    assert chunk_split(30 * 1024 * 1024) == (30 * 1024 * 1024, 1)
+    # Above 64 MiB: full 64 MiB chunks; the floor leaves the remainder to the final chunk.
+    assert chunk_split(70 * 1024 * 1024) == (64 * 1024 * 1024, 1)
+    assert chunk_split(200 * 1024 * 1024) == (64 * 1024 * 1024, 3)
+
+
 def test_plan_builds_chunked_source_info(tmp_path):
     settings = configured()
     asset, digest = asset_bytes(tmp_path)
@@ -329,7 +340,8 @@ def test_plan_builds_chunked_source_info(tmp_path):
     publisher = TikTokDirectPost(settings, object(), asset, "A calming golden spiral.", http)
     plan = publisher.plan()
     assert plan["asset_sha256"] == digest
-    assert plan["total_chunk_count"] == -(-plan["bytes"] // plan["chunk_size"])
+    assert plan["chunk_size"] == plan["bytes"]
+    assert plan["total_chunk_count"] == 1
     assert plan["post_info"]["privacy_level"] == "SELF_ONLY"
     assert plan["post_info"]["is_aigc"] is True
     assert plan["caption"] == "A calming golden spiral."

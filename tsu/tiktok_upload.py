@@ -35,6 +35,14 @@ def weighted_length(value: str) -> int:
     return sum(2 if ord(c) > 127 else 1 for c in value)
 
 
+def chunk_split(size: int) -> tuple[int, int]:
+    """TikTok chunk rules: 5-64 MiB per chunk, a smaller video is sent whole,
+    total_chunk_count is video_size divided by chunk_size rounded down, and the
+    final chunk may exceed chunk_size up to 128 MiB."""
+    chunk = min(size, 64 * 1024 * 1024)
+    return chunk, max(1, size // chunk)
+
+
 @dataclass(frozen=True)
 class TikTokEndpoints:
     # The application always uses these defaults. Explicit internal injection permits
@@ -126,20 +134,29 @@ class TikTokHTTP:
         expected = urlsplit("https://open-upload.tiktokapis.com/video/")
         actual = urlsplit(value)
         loopback = actual.scheme == "http" and actual.hostname in ("127.0.0.1", "localhost")
+        official = actual.scheme == "https" and (
+            actual.hostname == "open-upload.tiktokapis.com"
+            or (actual.hostname or "").endswith(".tiktokapis.com")
+        )
+        # Values are never logged: only the shape (scheme/host/path/param names).
+        shape = f"{actual.scheme or 'none'}://{actual.hostname or 'none'}{actual.path or '/'}"
         if not (
             loopback
             or (
-                actual.scheme == expected.scheme
-                and actual.netloc == expected.netloc
+                official
                 and actual.path == expected.path
                 and not actual.fragment
                 and not actual.username
                 and not actual.password
-                and parse_qs(actual.query).get("upload_id")
+                and parse_qs(actual.query)
                 and len(value) <= 8192
             )
         ):
-            raise UploadError("Untrusted TikTok upload URL; no video or credential was sent")
+            params = sorted(parse_qs(actual.query)) if actual.query else []
+            raise UploadError(
+                f"Untrusted TikTok upload URL (shape {shape}, params {params}); "
+                "no video or credential was sent"
+            )
         return value
 
 
@@ -212,7 +229,7 @@ class TikTokDirectPost:
         with self.asset.open("rb") as media:
             digest = hashlib.file_digest(media, "sha256").hexdigest()
         size = self.asset.stat().st_size
-        chunk = min(self.http.chunk_size, size)
+        chunk, total = chunk_split(size)
         return {
             "mode": "inbox" if self.draft else "direct",
             "asset_sha256": digest,
@@ -221,7 +238,7 @@ class TikTokDirectPost:
             "caption": caption,
             "privacy_level": self.privacy_level,
             "chunk_size": chunk,
-            "total_chunk_count": (size + chunk - 1) // chunk,
+            "total_chunk_count": total,
             "post_info": self.post_info(),
         }
 
@@ -449,25 +466,37 @@ class TikTokDirectPost:
 
     def transfer(self, upload_url, plan):
         size, chunk_size = plan["bytes"], plan["chunk_size"]
+        total = plan["total_chunk_count"]
         offset = 0
         with self.asset.open("rb") as media:
-            while offset < size:
-                chunk = media.read(chunk_size)
-                if not chunk:
+            for index in range(total):
+                remaining = size - offset
+                length = remaining if index + 1 == total else min(chunk_size, remaining)
+                chunk = media.read(length)
+                if len(chunk) != length:
                     raise UploadError("The approved media changed during its TikTok upload")
-                end = min(offset + len(chunk), size) - 1
+                end = offset + length - 1
                 response = self.http.request(
                     "PUT",
                     upload_url,
                     data=chunk,
                     headers={
                         "Content-Type": "video/mp4",
-                        "Content-Length": str(len(chunk)),
+                        "Content-Length": str(length),
                         "Content-Range": f"bytes {offset}-{end}/{size}",
                     },
                 )
-                self.http.data(response)
-                offset += len(chunk)
+                # 201: the post process starts; 206: the chunk was accepted.
+                if response.status_code not in (200, 201, 206):
+                    reason = ""
+                    try:
+                        value = response.json()["error"]["code"]
+                        if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_]{1,80}", value):
+                            reason = f" ({value})"
+                    except (ValueError, KeyError, TypeError):
+                        pass
+                    raise UploadError(f"TikTok upload HTTP {response.status_code}{reason}")
+                offset += length
         with self.sessions.begin() as db:
             state = db.get(SystemSetting, self.operation_key, with_for_update=True)
             pub = db.get(Publication, state.value["publication_id"], with_for_update=True)
