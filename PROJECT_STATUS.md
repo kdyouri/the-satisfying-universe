@@ -2,6 +2,36 @@
 
 Updated: 2026-12-16, Africa/Casablanca.
 
+## TikTok Direct Post validated live end-to-end — 2026-12-17
+
+The first complete TikTok publication succeeded on the VPS: job 9d13f6b9 generated
+an 8-second 1080p vertical clip (native audio, quality 90/100), published privately
+on YouTube (Hw0h2UYntdQ, processed_private) and then posted privately on TikTok
+(`@technoinno0`, SELF_ONLY, caption 388 weighted characters with the AI disclosure
+and hashtag block, publish_id v_pub_file~v2-1.772…, final TikTok status
+PUBLISH_COMPLETE). The owner confirmed the post is visible on the account. The two
+scheduled public videos of the same night correctly skipped TikTok with the recorded
+"Approved quality and TikTok account authorization are required" gate: public posts
+wait for the TikTok audit and the account publication flag.
+
+Live integration defects found and fixed during validation (each with regressions,
+full suite green, deployed to the VPS the same day):
+- the studio CSP `form-action` blocked the OAuth redirect target (TikTok added);
+- TikTok token responses separate granted scopes with commas;
+- access tokens expire after two hours and the refresh endpoint answers with a flat
+  JSON, which the old parser rejected (a rotated refresh token was lost once — the
+  owner reconnected; the parser now stores rotations);
+- `unaudited_client_can_only_post_to_private_accounts` requires the connected account
+  itself to be private (owner set it), and a definitive initiation refusal now returns
+  the saved intent to a retryable state;
+- the chunk protocol follows the documented rules (5-64 MiB chunks, sub-5 MiB videos
+  sent whole, floor-based chunk count, 201 complete / 206 partial, no response body),
+  and upload_url validation accepts the official regional host family
+  (open-upload-sg.tiktokapis.com with an /upload path) while logging only redacted
+  URL shapes;
+- PUBLISH_COMPLETE is the terminal state for SELF_ONLY posts (no public post ID), and
+  the owner status view reconciles like the YouTube endpoints.
+
 ## TikTok Direct Post adapter implemented behind owner gates — 2026-12-16
 
 The owner requested TikTok publication, created the TikTok developer app and sandbox,
