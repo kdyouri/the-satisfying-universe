@@ -108,6 +108,7 @@ class FakeTikTokHTTP(TikTokHTTP):
         self.mode = mode
         self.init_calls = 0
         self.inbox_calls = 0
+        self.init_body = None
         self.chunks = []
         self.status_calls = 0
         self.refresh_calls = 0
@@ -152,6 +153,7 @@ class FakeTikTokHTTP(TikTokHTTP):
             )
         if url.endswith("/video/init/"):
             self.init_calls += 1
+            self.init_body = kwargs.get("json")
             if self.mode == "init_error":
                 return FakeResponse(200, {"error": {"code": "rate_limit_exceeded"}})
             if self.mode == "init_refused" and self.init_calls == 1:
@@ -281,6 +283,8 @@ def seed_tiktok_account(db, cipher, approved=False):
                         "expires_in": 0,
                         "obtained_at": "2026-01-01T00:00:00+00:00",
                         "client_key": "fake-key",
+                        "display_name": "TechnoInno",
+                        "avatar_url": "https://p19-common-sign.tiktokcdn.com/a.jpg",
                     }
                 ).encode()
             ).decode(),
@@ -533,6 +537,84 @@ def test_token_data_parses_flat_tiktok_token_response():
     broken = FakeResponse(500, {})
     with pytest.raises(UploadError, match="TikTok HTTP 500"):
         TikTokHTTP.token_data(broken)
+
+
+def test_tiktok_confirmation_page_renders_for_owner(local_engine, tmp_path):
+    settings = configured(tiktok_publishing_authorized=True, data_root=tmp_path)
+    with make_sessions(local_engine).begin() as db:
+        job, video, _ = seed_job(db, tmp_path)
+        seed_tiktok_account(db, Fernet(settings.token_encryption_key.get_secret_value().encode()))
+    app = create_app(settings, local_engine)
+    with TestClient(app, base_url=ORIGIN) as client:
+        client.headers["Authorization"] = "Bearer " + PASSWORD
+        page = client.get(f"/tiktok/post/{job.id}")
+        assert page.status_code == 200
+        assert EN_TITLE in page.text
+        assert "Publier sur TikTok" in page.text
+        assert 'value="SELF_ONLY"' in page.text
+        assert "tiktokcdn.com" in page.text
+        assert 'name="csrf"' in page.text
+        assert client.get("/tiktok/post/unknown-job").status_code == 404
+        redirect = client.post(
+            f"/tiktok/post/{job.id}",
+            data={"mode": "direct", "privacy": "SELF_ONLY", "allow_comment": "on"},
+            follow_redirects=False,
+        )
+        assert redirect.status_code == 303
+        assert "error=" in redirect.headers["location"]
+        follow = client.get(f"/tiktok/post/{job.id}", params={"error": "sqlite guard"})
+        assert follow.status_code == 200
+        assert "Échec" in follow.text
+
+
+@pytest.mark.postgres
+def test_confirmation_page_publishes_with_owner_choices(pg_sessions, postgres_engine, tmp_path):
+    settings = configured(tiktok_publishing_authorized=True, data_root=tmp_path)
+    cipher = Fernet(settings.token_encryption_key.get_secret_value().encode())
+    with pg_sessions.begin() as db:
+        job, video, _ = seed_job(db, tmp_path)
+        seed_tiktok_account(db, cipher)
+    captured = {}
+
+    def factory(job_id, video, mode="direct", privacy_level=None, interaction=None):
+        http = FakeTikTokHTTP(mode="success")
+        captured.setdefault("http", http)
+        return TikTokJob(
+            settings,
+            postgres_engine,
+            job_id,
+            {"video_id": video.id, "sha256": video.sha256},
+            http=http,
+            draft=mode == "inbox",
+            privacy_level=privacy_level,
+            interaction=interaction,
+        )
+
+    app = create_app(settings, postgres_engine, tiktok_job_factory=factory)
+    with TestClient(app, base_url=ORIGIN) as client:
+        client.headers["Authorization"] = "Bearer " + PASSWORD
+        response = client.post(
+            f"/tiktok/post/{job.id}",
+            data={
+                "mode": "direct",
+                "privacy": "SELF_ONLY",
+                "allow_comment": "on",
+                "allow_duet": "on",
+            },
+            follow_redirects=False,
+        )
+        assert response.status_code == 303
+        assert response.headers["location"].endswith("?posted=1")
+        follow = client.get(f"/tiktok/post/{job.id}")
+        assert follow.status_code == 200
+        assert "Publié en privé sur TikTok" in follow.text
+    post_info = captured["http"].init_body["post_info"]
+    assert post_info["privacy_level"] == "SELF_ONLY"
+    assert post_info["disable_comment"] is False
+    assert post_info["disable_duet"] is False
+    assert post_info["disable_stitch"] is True
+    assert post_info["brand_content_toggle"] is False
+    assert post_info["is_aigc"] is True
 
 
 def build_pg_fixture(pg_sessions, postgres_engine, tmp_path, settings, mode="success", draft=False):

@@ -52,8 +52,25 @@ def tiktok_caption(localizations, hashtags):
 class TikTokJob(TikTokDirectPost):
     owner_fallback = False
 
-    def __init__(self, settings, engine, job_id, result, http=None, draft=False):
-        super().__init__(settings, engine, asset=None, caption=None, http=http, draft=draft)
+    def __init__(
+        self,
+        settings,
+        engine,
+        job_id,
+        result,
+        http=None,
+        draft=False,
+        privacy_level=None,
+        interaction=None,
+    ):
+        super().__init__(
+            settings,
+            engine,
+            asset=None,
+            caption=None,
+            http=http,
+            draft=draft,
+        )
         self.job_id, self.video_id = job_id, result["video_id"]
         self.operation_key = "tiktok:job:" + job_id
         with self.sessions() as db:
@@ -77,6 +94,7 @@ class TikTokJob(TikTokDirectPost):
             self.brief = brief
             self.target = job.payload["visibility"]
             self.privacy_level = "PUBLIC_TO_EVERYONE" if self.target == "public" else "SELF_ONLY"
+            self.interaction = dict(interaction or {})
             self.asset = Path(video.final_key)
             if not self.asset.resolve().is_relative_to(
                 (settings.data_root / "jobs" / job_id).resolve()
@@ -91,8 +109,11 @@ class TikTokJob(TikTokDirectPost):
                 pinned = state.value["plan"]
                 self.caption = pinned["caption"]
                 self.privacy_level = pinned["privacy_level"]
+                self.interaction = dict(pinned.get("interaction") or self.interaction)
                 if pinned.get("mode"):
                     self.draft = pinned["mode"] == "inbox"
+            elif privacy_level:
+                self.privacy_level = privacy_level
 
     def approved(self):
         if not self.settings.tiktok_publishing_authorized:

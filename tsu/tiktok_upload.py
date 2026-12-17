@@ -189,6 +189,7 @@ class TikTokDirectPost:
         self.native_seconds = None
         self.technical = None
         self.creator = {}
+        self.interaction = {}
         self._cipher = None
 
     @property
@@ -244,14 +245,15 @@ class TikTokDirectPost:
     def post_info(self):
         if self.draft:
             return None
+        interaction = getattr(self, "interaction", None) or {}
         return {
             "title": self.caption,
             "privacy_level": self.privacy_level,
-            "disable_comment": False,
-            "disable_duet": False,
-            "disable_stitch": False,
-            "brand_content_toggle": False,
-            "brand_organic_toggle": False,
+            "disable_comment": bool(interaction.get("disable_comment", False)),
+            "disable_duet": bool(interaction.get("disable_duet", False)),
+            "disable_stitch": bool(interaction.get("disable_stitch", False)),
+            "brand_content_toggle": bool(interaction.get("brand_content_toggle", False)),
+            "brand_organic_toggle": bool(interaction.get("brand_organic_toggle", False)),
             "is_aigc": True,
         }
 

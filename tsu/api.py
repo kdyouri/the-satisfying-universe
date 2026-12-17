@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 from html import escape
 from pathlib import Path
 from typing import Annotated, Literal
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
@@ -25,7 +26,7 @@ from tsu.jobs import IdempotencyConflict, create_job
 from tsu.models import Alert, BudgetGuard, ProductionJob, TrendCandidate, TrendReport
 from tsu.native_profile import native_profile
 from tsu.notifications import KIND_LABELS, job_id
-from tsu.security import OwnerAccess, OwnerIdentity
+from tsu.security import OwnerAccess, OwnerIdentity, read_form
 from tsu.tiktok_auth import TikTokConnections
 from tsu.tiktok_job import TikTokJob
 from tsu.tiktok_upload import UploadError as TikTokUploadError
@@ -53,6 +54,16 @@ class TikTokPostInput(StrictModel):
     mode: Literal["direct", "inbox"] = "direct"
 
 
+TIKTOK_PRIVACY_OPTIONS = ("SELF_ONLY", "MUTUAL_FOLLOW_FRIENDS", "PUBLIC_TO_EVERYONE")
+TIKTOK_TOGGLE_LABELS = (
+    ("allow_comment", "disable_comment", "Autoriser les commentaires"),
+    ("allow_duet", "disable_duet", "Autoriser les duos"),
+    ("allow_stitch", "disable_stitch", "Autoriser les remix"),
+    ("brand_content", "brand_content_toggle", "Contenu sponsorisé par une marque"),
+    ("brand_organic", "brand_organic_toggle", "Contenu promotionnel de ma marque"),
+)
+
+
 def job_view(job: ProductionJob) -> dict:
     return {
         "id": job.id,
@@ -72,6 +83,7 @@ def create_app(
     youtube_upload_factory=None,
     youtube_publication_factory=None,
     tiktok_client=None,
+    tiktok_job_factory=None,
 ) -> FastAPI:
     settings = settings or Settings()
     engine = engine if engine is not None else make_engine(settings.database_url.get_secret_value())
@@ -123,6 +135,7 @@ def create_app(
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Content-Security-Policy"] = (
             "default-src 'none'; style-src 'unsafe-inline'; "
+            "img-src 'self' https://*.tiktokcdn.com; "
             "form-action 'self' https://accounts.google.com https://www.tiktok.com; "
             "frame-ancestors 'none'; base-uri 'none'"
         )
@@ -212,7 +225,7 @@ def create_app(
         assert body.confirm_publication
         return publication_call("publish")
 
-    def tiktok_job_service(job_id, mode="direct"):
+    def tiktok_job_service(job_id, mode="direct", privacy_level=None, interaction=None):
         from tsu.models import Video, VideoGeneration
 
         with sessions() as session:
@@ -224,12 +237,22 @@ def create_app(
         if video is None:
             raise HTTPException(404, "No production video exists for this job")
         try:
+            if tiktok_job_factory:
+                return tiktok_job_factory(
+                    job_id,
+                    video,
+                    mode=mode,
+                    privacy_level=privacy_level,
+                    interaction=interaction,
+                )
             return TikTokJob(
                 settings,
                 engine,
                 job_id,
                 {"video_id": video.id, "sha256": video.sha256},
                 draft=mode == "inbox",
+                privacy_level=privacy_level,
+                interaction=interaction,
             )
         except TikTokUploadError as error:
             raise HTTPException(409, str(error)) from None
@@ -278,6 +301,189 @@ def create_app(
             raise HTTPException(409, str(error)) from None
         finally:
             service.close()
+
+    TIKTOK_FORM_STATES = ("not_uploaded", "prepared", "starting")
+
+    TIKTOK_PAGE_STYLE = (
+        "<!doctype html><html lang='fr'><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+        "<title>Publier sur TikTok · TechnoInno Studio</title><style>"
+        "body{margin:0;background:#0c1424;color:#eaf2fb;font:17px/1.6 system-ui,sans-serif}"
+        "main{max-width:760px;margin:50px auto;padding:24px}"
+        "fieldset,section{background:#152139;border:1px solid #2a3953;border-radius:14px;"
+        "padding:16px;margin:16px 0}legend{color:#8fded7}small{color:#8ba3bf}"
+        "pre{white-space:pre-wrap;background:#0c1424;border-radius:10px;padding:14px}"
+        "a{color:#8fded7}button{background:#8fded7;color:#0c1424;border:0;border-radius:8px;"
+        "padding:12px 18px;font:inherit;cursor:pointer;margin-top:12px}"
+        "</style></head><body><main>"
+    )
+    TIKTOK_ERROR_BODY = (
+        "<h1>Publier sur TikTok</h1><p>{detail}</p>"
+        "<p><a href='/admin'>← Retour au studio</a></p></body></html>"
+    )
+    FIELD_STYLE = "border:1px solid #2a3953;border-radius:10px"
+
+    def tiktok_confirmation_page(
+        owner: OwnerIdentity, job_id: str, message: str = ""
+    ):
+        connection = tiktok.status()
+        try:
+            service = tiktok_job_service(job_id)
+            current = service.snapshot()
+        except HTTPException as error:
+            detail = escape(str(error.detail))
+            return HTMLResponse(
+                TIKTOK_PAGE_STYLE + TIKTOK_ERROR_BODY.format(detail=detail),
+                status_code=error.status_code,
+            )
+        caption = escape(service.caption)
+        privacy = (
+            service.privacy_level
+            if service.privacy_level in TIKTOK_PRIVACY_OPTIONS
+            else "SELF_ONLY"
+        )
+        interaction = service.interaction or {}
+        avatar = escape(connection.get("avatar_url") or "")
+        display = escape(connection.get("display_name") or connection.get("handle") or "")
+        creator_block = (
+            f'<img src="{avatar}" alt="avatar du compte" width="56" height="56" '
+            'style="border-radius:50%;vertical-align:middle;margin-right:14px"> '
+            if avatar
+            else ""
+        )
+        handle = escape(connection.get("handle") or "")
+        creator_block += f"<strong>{display}</strong> · @{handle}"
+        state_labels = {
+            "not_uploaded": "Pas encore publiée sur TikTok.",
+            "prepared": "Publication préparée ; confirmez ci-dessous.",
+            "starting": "Initialisation en cours…",
+            "uploading": "Téléversement en cours…",
+            "processing_private": "TikTok traite la publication privée…",
+            "processing_inbox": "TikTok traite l'envoi vers l'inbox…",
+            "sent_to_inbox": (
+                "Brouillon envoyé dans l'inbox TikTok : terminez-le dans l'application."
+            ),
+            "processed_private": "Publié en privé sur TikTok (visible du compte uniquement).",
+            "processed_public": "Publié publiquement sur TikTok.",
+            "processing_failed": "TikTok a signalé un échec : attention requise.",
+            "publication_verification_required": "État TikTok à vérifier : attention requise.",
+        }
+        state_line = state_labels.get(current.get("status"), escape(str(current.get("status"))))
+        if current.get("last_error"):
+            recorded = escape(str(current["last_error"]))
+            state_line += f"<br><small>Erreur enregistrée : {recorded}</small>"
+        notice = (
+            f'<p style="background:#173342;border-radius:10px;padding:12px">{escape(message)}</p>'
+            if message
+            else ""
+        )
+        if current.get("status") in TIKTOK_FORM_STATES:
+            toggles = "".join(
+                f'<label style="display:block;margin:8px 0"><input type="checkbox" '
+                f'name="{form_key}"'
+                + (
+                    " checked"
+                    if (
+                        not interaction.get(post_key, False)
+                        if post_key.startswith("disable_")
+                        else bool(interaction.get(post_key, False))
+                    )
+                    else ""
+                )
+                + f"> {escape(label)}</label>"
+                for form_key, post_key, label in TIKTOK_TOGGLE_LABELS
+            )
+            options = "".join(
+                f'<option value="{option}"'
+                + (" selected" if option == privacy else "")
+                + f">{escape(option)}</option>"
+                for option in TIKTOK_PRIVACY_OPTIONS
+            )
+            form = (
+                f'<form method="post" action="/tiktok/post/{escape(job_id)}">'
+                f'<input type="hidden" name="csrf" value="{escape(owner.csrf)}">'
+                f'<fieldset style="{FIELD_STYLE}"><legend>Mode</legend>'
+                '<label><input type="radio" name="mode" value="direct" checked> Publier'
+                " directement (privé jusqu'à l'audit TikTok)</label><br>"
+                "<label><input type='radio' name='mode' value='inbox'> Brouillon dans"
+                " l'inbox TikTok (finalisation dans l'application)</label></fieldset>"
+                f'<fieldset style="{FIELD_STYLE}"><legend>Visibilité</legend>'
+                f"<select name=\"privacy\">{options}</select>"
+                "<p><small>SELF_ONLY : visible de vous seul. Les autres niveaux exigent "
+                "l'audit TikTok et l'autorisation de publication du compte.</small></p>"
+                "</fieldset>"
+                f'<fieldset style="{FIELD_STYLE}"><legend>Interactions</legend>{toggles}'
+                "</fieldset>"
+                '<button type="submit">Publier sur TikTok</button></form>'
+            )
+        else:
+            form = ""
+        html = (
+            TIKTOK_PAGE_STYLE
+            + "<p><a href='/admin'>← Retour au studio</a></p>"
+            + "<h1>Publier sur TikTok</h1>"
+            + f"{notice}<section><p>{creator_block}</p>"
+            + f"<p>{state_line}</p></section>"
+            + "<section><h2 style='font-size:16px'>Légende proposée</h2>"
+            + f"<pre>{caption}</pre></section>"
+            + f"{form}</main></body></html>"
+        )
+        return HTMLResponse(html)
+
+    @app.get("/tiktok/post/{job_id}", include_in_schema=False, response_class=HTMLResponse)
+    async def tiktok_confirm_get(
+        job_id: str,
+        owner: Annotated[OwnerIdentity, Depends(require_admin)],
+        posted: str = "",
+        error: str = "",
+    ):
+        message = ""
+        if posted:
+            message = "Publication envoyée : suivez son état ci-dessous."
+        elif error:
+            message = f"Échec : {error}"
+        return tiktok_confirmation_page(owner, job_id, message=message)
+
+    @app.post("/tiktok/post/{job_id}", include_in_schema=False)
+    async def tiktok_confirm_post(
+        request: Request, job_id: str, owner: Annotated[OwnerIdentity, Depends(require_admin)]
+    ):
+        # OwnerAccess validates the form CSRF token on this form-encoded POST.
+        fields = await read_form(request)
+        mode = fields.get("mode", "direct")
+        if mode not in ("direct", "inbox"):
+            mode = "direct"
+        privacy = fields.get("privacy", "")
+        if privacy not in TIKTOK_PRIVACY_OPTIONS:
+            privacy = None
+        interaction = {}
+        for form_key, post_key, _label in TIKTOK_TOGGLE_LABELS:
+            checked = fields.get(form_key, "") == "on"
+            if post_key.startswith("disable_"):
+                # Allow-checkboxes map to TikTok's inverted disable_* fields.
+                interaction[post_key] = not checked
+            else:
+                # Brand disclosures are opt-in labels.
+                interaction[post_key] = checked
+        try:
+            service = tiktok_job_service(
+                job_id, mode=mode, privacy_level=privacy, interaction=interaction
+            )
+            try:
+                service.publish()
+            finally:
+                service.close()
+        except TikTokUploadError as error:
+            from tsu.models import Publication, SystemSetting
+
+            with sessions.begin() as session:
+                state = session.get(SystemSetting, "tiktok:job:" + job_id)
+                if state:
+                    session.get(Publication, state.value["publication_id"]).last_error = str(error)
+            return RedirectResponse(
+                f"/tiktok/post/{job_id}?error={quote(str(error))}", status_code=303
+            )
+        return RedirectResponse(f"/tiktok/post/{job_id}?posted=1", status_code=303)
 
     @app.get("/health/live")
     def live():
@@ -529,10 +735,20 @@ def create_app(
                 "et clé de chiffrement sont requis."
             )
         else:
+            avatar = escape(tiktok_connection.get("avatar_url") or "")
+            display = escape(
+                tiktok_connection.get("display_name") or tiktok_connection.get("handle") or ""
+            )
             tiktok_status_line = (
-                f"Connected: {tiktok_handle}"
+                f'<img src="{avatar}" alt="avatar" width="44" height="44" '
+                'style="border-radius:50%;vertical-align:middle;margin-right:10px"> '
+                if avatar
+                else ""
+            )
+            tiktok_status_line += (
+                f"Connected: {display} (@{tiktok_handle})"
                 if tiktok_connection["connected"]
-                else f"Not connected: {tiktok_handle}"
+                else f"Not connected: @{tiktok_handle}"
             )
             if tiktok_connection["publishing_enabled"]:
                 tiktok_status_line += " · publication autorisée par le propriétaire"
@@ -545,6 +761,20 @@ def create_app(
             if owner.session_hash and tiktok_ready
             else ""
         )
+        from tsu.models import ProductionJob as TikTokJobRow
+
+        with sessions() as session:
+            finished = session.scalars(
+                select(TikTokJobRow)
+                .where(TikTokJobRow.status.in_(("published", "completed_private")))
+                .order_by(TikTokJobRow.created_at.desc())
+                .limit(5)
+            ).all()
+        tiktok_jobs = "".join(
+            f"<li>{escape(job.status)} · <code>{escape(job.id[:8])}</code> — "
+            f'<a href="/tiktok/post/{escape(job.id)}">Confirmation TikTok</a></li>'
+            for job in finished
+        ) or "<li>Aucune vidéo terminée.</li>"
         actions = (
             (
                 '<form action="/auth/youtube/start" method="post">'
@@ -721,6 +951,7 @@ def create_app(
             .replace("{{youtube_status}}", status)
             .replace("{{tiktok_status}}", tiktok_status_line)
             .replace("{{tiktok_actions}}", tiktok_actions)
+            .replace("{{tiktok_jobs}}", tiktok_jobs)
             .replace("{{youtube_upload_status}}", upload_message)
             .replace("{{youtube_languages}}", translations)
             .replace("{{youtube_edit_status}}", edit_status)
