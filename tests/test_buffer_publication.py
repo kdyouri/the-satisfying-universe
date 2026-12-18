@@ -109,7 +109,7 @@ class FakeBufferHTTP:
             return FakeResponse(
                 200, {"data": {"account": {"organizations": [{"id": "org-1"}]}}}
             )
-        if "Channels" in query:
+        if "channels(input:" in query:
             return FakeResponse(
                 200,
                 {"data": {"channels": [{"id": "channel-1", "service": "tiktok"}]}},
@@ -136,7 +136,7 @@ class FakeBufferHTTP:
                     }
                 },
             )
-        if "Posts" in query:
+        if "posts(first:" in query:
             self.post_queries += 1
             state = {
                 "success": "scheduled" if self.post_queries < 2 else "sent",

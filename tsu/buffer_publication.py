@@ -2,6 +2,7 @@
 
 import base64
 import hashlib
+import json
 import re
 import subprocess
 from contextlib import contextmanager
@@ -131,63 +132,59 @@ def buffer_lock(engine):
             connection.execute(text("SELECT pg_advisory_unlock(865190044)"))
 
 
-CREATE_POST_MUTATION = """
-mutation CreatePost($channelId: ID!, $text: String!, $assetId: ID!, $dueAt: DateTime) {
+CREATE_POST_MUTATION_TEMPLATE = """
+mutation CreatePost {{
   createPost(
-    input: {
-      text: $text
-      channelId: $channelId
+    input: {{
+      text: {text}
+      channelId: {channel_id}
       schedulingType: automatic
       mode: customScheduled
-      dueAt: $dueAt
-      assets: [{ video: { id: $assetId } }]
-    }
-  ) {
-    ... on PostActionSuccess {
-      post {
+      dueAt: {due_at}
+      assets: [{{ video: {{ id: {asset_id} }} }}]
+    }}
+  ) {{
+    ... on PostActionSuccess {{
+      post {{
         id
         status
         dueAt
-      }
-    }
-    ... on MutationError {
+      }}
+    }}
+    ... on MutationError {{
       message
-    }
-  }
-}
+    }}
+  }}
+}}
 """
 
 ACCOUNT_QUERY = "query { account { organizations { id } } }"
 
-CHANNELS_QUERY = """
-query Channels($organizationId: ID!) {
-  channels(input: { organizationId: $organizationId }) {
-    id
-    service
-    type
-  }
-}
-"""
 
-POSTS_QUERY = """
-query Posts($organizationId: ID!, $channelId: ID!) {
-  posts(
-    input: {
-      organizationId: $organizationId
-      filter: { channelIds: [$channelId] }
-      first: 25
-    }
-  ) {
-    edges {
-      node {
-        id
-        status
-        dueAt
-      }
-    }
-  }
-}
-"""
+def _CHANNELS_QUERY(organization_id: str) -> str:
+    return (
+        "query { channels(input: { organizationId: "
+        f"{_gql_string(organization_id)} }}) {{ id service type }} }}"
+    )
+
+
+def _POSTS_QUERY(organization_id: str, channel_id: str) -> str:
+    return (
+        "query { posts(first: 25, input: { organizationId: "
+        f"{_gql_string(organization_id)}, filter: {{ channelIds: "
+        f"[{_gql_string(channel_id)}] }} }}) {{ edges {{ node {{ id status dueAt }} }} }} }}"
+    )
+
+
+def _gql_string(value: str) -> str:
+    # JSON string escaping is valid GraphQL; ids are pre-validated.
+    return json.dumps(value)
+
+
+def _safe_id(value: str) -> str:
+    if not re.fullmatch(r"[A-Za-z0-9_\-]{1,64}", value or ""):
+        raise UploadError("The Buffer identifier has an unexpected shape; refusing to send")
+    return value
 
 
 class BufferPost:
@@ -281,12 +278,15 @@ class BufferPost:
         configured_org = self.settings.buffer_organization_id
         configured_channel = self.settings.buffer_channel_id
         if configured_org and configured_channel:
-            return configured_org, configured_channel
+            return _safe_id(configured_org), _safe_id(configured_channel)
         with self.sessions() as db:
             cached = db.get(SystemSetting, "buffer:account")
         if cached and cached.value.get("organization_id") and cached.value.get("channel_id"):
-            return cached.value["organization_id"], cached.value["channel_id"]
-        organization_id = configured_org
+            return (
+                _safe_id(cached.value["organization_id"]),
+                _safe_id(cached.value["channel_id"]),
+            )
+        organization_id = _safe_id(configured_org) if configured_org else None
         if not organization_id:
             body = self.http.data(
                 self.http.request(
@@ -295,21 +295,20 @@ class BufferPost:
                     json={"query": ACCOUNT_QUERY},
                 )
             )
-            account = body.get("data") or {}
-            organizations = (account.get("account") or {}).get("organizations") or None
+            account = (body.get("data") or {}).get("account") or {}
+            organizations = account.get("organizations") or []
             if not organizations:
                 raise UploadError(
                     "Buffer did not return an organization; check the API key scopes"
                 )
-            organization_id = organizations[0]["id"]
+            organization_id = _safe_id(organizations[0]["id"])
         if not configured_channel:
             body = self.http.data(
                 self.http.request(
                     "POST",
                     self.http.endpoints.graphql,
                     json={
-                        "query": CHANNELS_QUERY,
-                        "variables": {"organizationId": organization_id},
+                        "query": _CHANNELS_QUERY(organization_id),
                     },
                 )
             )
@@ -319,7 +318,7 @@ class BufferPost:
                 raise UploadError(
                     "Buffer returned no single TikTok channel; set BUFFER_CHANNEL_ID"
                 )
-            configured_channel = tiktok[0]["id"]
+            configured_channel = _safe_id(tiktok[0]["id"])
         with self.sessions.begin() as db:
             state = db.get(SystemSetting, "buffer:account")
             value = {"organization_id": organization_id, "channel_id": configured_channel}
@@ -381,17 +380,17 @@ class BufferPost:
         return asset["id"]
 
     def create_post(self, asset_id, due_at):
-        variables = {
-            "channelId": self.channel_id,
-            "text": self.caption,
-            "assetId": asset_id,
-            "dueAt": due_at,
-        }
+        query = CREATE_POST_MUTATION_TEMPLATE.format(
+            text=_gql_string(self.caption),
+            channel_id=_gql_string(self.channel_id),
+            asset_id=_gql_string(asset_id),
+            due_at=_gql_string(due_at),
+        )
         try:
             response = self.http.request(
                 "POST",
                 self.http.endpoints.graphql,
-                json={"query": CREATE_POST_MUTATION, "variables": variables},
+                json={"query": query},
             )
         except UploadError:
             # A lost create response is ambiguous: the post may exist in Buffer.
@@ -428,11 +427,7 @@ class BufferPost:
                 "POST",
                 self.http.endpoints.graphql,
                 json={
-                    "query": POSTS_QUERY,
-                    "variables": {
-                        "organizationId": self.organization_id,
-                        "channelId": self.channel_id,
-                    },
+                    "query": _POSTS_QUERY(self.organization_id, self.channel_id),
                 },
             )
         )
