@@ -55,6 +55,10 @@ class Settings(BaseSettings):
     tiktok_handle: str = ""
     tiktok_publishing_authorized: bool = False
     tiktok_long_lived_grant_confirmed: bool = False
+    buffer_access_token: SecretStr = SecretStr("")
+    buffer_organization_id: str = ""
+    buffer_channel_id: str = ""
+    buffer_publishing_authorized: bool = False
 
     @field_validator("alert_email_to", "smtp_from")
     @classmethod
@@ -147,5 +151,7 @@ class Settings(BaseSettings):
                 )
             ),
             "tiktok_publishing_available": self.tiktok_publishing_authorized,
+            "buffer_oauth_configured": bool(self.buffer_access_token.get_secret_value()),
+            "buffer_publishing_available": self.buffer_publishing_authorized,
             "production_profile": native_profile(),
         }

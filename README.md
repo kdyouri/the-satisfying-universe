@@ -11,7 +11,10 @@ Chinese) titles/descriptions.
 Current launch scope: **YouTube**, with **TikTok** implemented as a second platform
 adapter behind its own owner-authorization gate (`TIKTOK_PUBLISHING_AUTHORIZED`, default
 off); TikTok posts stay private (`SELF_ONLY`) until TikTok approves the developer-app
-audit for public direct posting. TechnoInno, https://studio.technoinno.live.
+audit for public direct posting. TikTok **refused production approval** for this
+personal-use app (2026-12-18), so **public** TikTok posting routes through Buffer's
+audited app (`BUFFER_PUBLISHING_AUTHORIZED`, default off) while the official API keeps
+posting privately. TechnoInno, https://studio.technoinno.live.
 Instagram remains paused. Scheduling and global automatic spending/publication
 remain disabled with zero budget caps. No paid generation or upload occurred during the implementation phase preceding
 the separately authorized trial. See [readiness](docs/SCHEDULED_PRODUCTION_READINESS.md)

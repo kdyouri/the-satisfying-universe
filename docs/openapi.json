@@ -209,6 +209,27 @@
         ]
       }
     },
+    "/api/buffer/status": {
+      "get": {
+        "summary": "Buffer Status",
+        "operationId": "buffer_status_api_buffer_status_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/api/tiktok/jobs/{job_id}": {
       "get": {
         "summary": "Tiktok Job View",

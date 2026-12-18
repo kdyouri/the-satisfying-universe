@@ -273,7 +273,14 @@ class JobProducer(FirstVideo):
 
 class ProductionWorkflow:
     def __init__(
-        self, settings, engine, provider_factory=None, publisher_factory=None, interval=20, polls=60
+        self,
+        settings,
+        engine,
+        provider_factory=None,
+        publisher_factory=None,
+        interval=20,
+        polls=60,
+        buffer_factory=None,
     ):
         self.settings, self.engine = settings, engine
         self.sessions = make_sessions(engine)
@@ -281,6 +288,7 @@ class ProductionWorkflow:
             lambda: OpenRouter(settings.openrouter_api_key.get_secret_value(), timeout=(10, 300))
         )
         self.publisher_factory = publisher_factory
+        self.buffer_factory = buffer_factory
         self.interval, self.polls = interval, polls
 
     def report(self, job_id, status, reason=None, alert=False):
@@ -436,7 +444,18 @@ class ProductionWorkflow:
                     provider.session.close()
 
     def publish_tiktok(self, job_id, result, quality_pass=True):
-        """Separate platform publication; a TikTok failure never hides the YouTube result."""
+        """Route the TikTok publication: public → Buffer, private → official API."""
+        if not quality_pass:
+            # Same owner policy as YouTube: rejected corrections upload privately.
+            return self._publish_tiktok_api(job_id, result, quality_pass=False)
+        with self.sessions() as db:
+            job = db.get(ProductionJob, job_id)
+            target = job.payload["visibility"]
+        if target == "public":
+            return self._publish_buffer(job_id, result)
+        return self._publish_tiktok_api(job_id, result, quality_pass=True)
+
+    def _publish_tiktok_api(self, job_id, result, quality_pass=True):
         if not self.settings.tiktok_publishing_authorized:
             return None
         from tsu.tiktok_job import TikTokJob
@@ -467,6 +486,54 @@ class ProductionWorkflow:
                         dedupe_key=key,
                         kind="tiktok_owner_attention",
                         message=f"TikTok publication for job {job_id}: {safe}",
+                    )
+                )
+        return None
+
+    def _publish_buffer(self, job_id, result):
+        if not self.settings.buffer_publishing_authorized:
+            safe = "Buffer publishing is not authorized; the public TikTok post was skipped"
+            with self.sessions.begin() as db:
+                job = db.get(ProductionJob, job_id)
+                job.payload = {**job.payload, "buffer_publication_error": safe}
+                key = f"buffer:{job_id}"
+                if not db.scalar(select(Alert).where(Alert.dedupe_key == key)):
+                    db.add(
+                        Alert(
+                            dedupe_key=key,
+                            kind="buffer_owner_attention",
+                            message=f"Buffer publication for job {job_id}: {safe}",
+                        )
+                    )
+            return None
+        from tsu.buffer_publication import BufferPost
+
+        publisher = None
+        try:
+            publisher = (
+                self.buffer_factory(job_id, result)
+                if self.buffer_factory
+                else BufferPost(self.settings, self.engine, job_id, result)
+            )
+            return publisher.publish()
+        except UploadError as error:
+            safe = str(error)
+        except Exception as error:
+            # Unknown Buffer outcomes stay stored; no exception body or secret is exposed.
+            safe = type(error).__name__
+        finally:
+            if publisher is not None:
+                publisher.close()
+        with self.sessions.begin() as db:
+            job = db.get(ProductionJob, job_id)
+            job.payload = {**job.payload, "buffer_publication_error": safe}
+            key = f"buffer:{job_id}"
+            if not db.scalar(select(Alert).where(Alert.dedupe_key == key)):
+                db.add(
+                    Alert(
+                        dedupe_key=key,
+                        kind="buffer_owner_attention",
+                        message=f"Buffer publication for job {job_id}: {safe}",
                     )
                 )
         return None

@@ -32,6 +32,9 @@ KIND_LABELS = {
     ),
     "rejected": "Une vidéo générée n’a pas passé le contrôle de qualité.",
     "tiktok_owner_attention": "La publication TikTok attend votre attention.",
+    "buffer_owner_attention": (
+        "La publication publique TikTok via Buffer attend votre attention."
+    ),
 }
 
 KIND_SUBJECTS = {
@@ -45,6 +48,7 @@ KIND_SUBJECTS = {
     "awaiting_publication_authorization": "publication en attente de votre autorisation",
     "rejected": "une vidéo n’a pas passé le contrôle qualité",
     "tiktok_owner_attention": "publication TikTok : attention requise",
+    "buffer_owner_attention": "publication publique TikTok (Buffer) : attention requise",
 }
 
 # Alert messages on these kinds are studio-authored text (no provider body, no

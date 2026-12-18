@@ -266,6 +266,22 @@ def create_app(
         )
         return state
 
+    @app.get("/api/buffer/status", dependencies=protected)
+    def buffer_status():
+        from tsu.models import SystemSetting
+
+        gates = settings.gates()
+        with sessions() as session:
+            cached = session.get(SystemSetting, "buffer:account")
+        cached_value = cached.value if cached else {}
+        return {
+            "configured": gates["buffer_oauth_configured"],
+            "publishing_available": gates["buffer_publishing_available"],
+            "organization_id": settings.buffer_organization_id
+            or cached_value.get("organization_id"),
+            "channel_id": settings.buffer_channel_id or cached_value.get("channel_id"),
+        }
+
     @app.get("/api/tiktok/jobs/{job_id}", dependencies=protected)
     def tiktok_job_view(job_id: str):
         service = tiktok_job_service(job_id)
