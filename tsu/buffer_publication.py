@@ -420,6 +420,8 @@ class BufferPost:
         return buffer_id
 
     def reconcile(self):
+        if not getattr(self, "organization_id", None) or not getattr(self, "channel_id", None):
+            self.organization_id, self.channel_id = self.resolve_targets()
         current = self.snapshot()
         if not current.get("buffer_id"):
             return current
