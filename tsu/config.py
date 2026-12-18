@@ -100,8 +100,8 @@ class Settings(BaseSettings):
     def valid_production_times(cls, values):
         from datetime import time
 
-        if values and (len(values) != 2 or len(set(values)) != 2):
-            raise ValueError("Select exactly two distinct daily production times")
+        if values and (len(values) not in (1, 2) or len(set(values)) != len(values)):
+            raise ValueError("Select one or two distinct daily production times")
         for value in values:
             if len(value) != 5 or time.fromisoformat(value).strftime("%H:%M") != value:
                 raise ValueError("Use local times in HH:MM format")

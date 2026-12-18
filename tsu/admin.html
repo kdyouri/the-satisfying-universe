@@ -29,6 +29,15 @@ table.alerts button{margin-top:0;padding:6px 10px;font-size:13px}
 {{alert_pager}}
 <p>Protected details: <a href="/api/alerts">/api/alerts</a>. An alert marked resolved
 disappears from the list and is no longer sent by email.</p></section>
+<section style="margin-top:20px"><h2>Published videos · owner review</h2>
+{{review_error}}
+<table class="alerts"><thead><tr><th>When</th><th>Video</th><th>Category · model</th><th>Cost</th><th>Decision</th></tr></thead>
+<tbody>{{review_rows}}</tbody></table>
+<p>Every video is published automatically once the free technical checks pass:
+no aesthetic gate blocks the pipeline. Accept a video, or retract it — YouTube
+goes back to private immediately and no automation republishes it. A TikTok post
+sent through Buffer cannot be deleted by API: delete it manually in the TikTok
+app when the studio shows the reminder.</p></section>
 <section style="margin-top:20px"><h2>YouTube · TechnoInno</h2><p>{{youtube_status}}</p>
 {{owner_actions}}<p>Connecting grants access to the channel. It does not start uploads or paid video generation.</p></section>
 <section style="margin-top:20px"><h2>TikTok · TechnoInno</h2><p>{{tiktok_status}}</p>
@@ -47,9 +56,10 @@ Sandbox and unapproved apps post privately only; TikTok audit approval is requir
 synchronized to the action.</p>
 <p>The file is kept intact: no assembly or editing, no added soundtrack.
 No default music. Relevant hashtags in the six languages.</p>
-<p>Small imperfections are tolerated. Major defects must be visible at normal speed
-and come with a precise location. Quality threshold: 80/100.
-Manual review when sound is missing or a correction would be needed.
+<p>No automatic aesthetic review: publication relies on the free technical checks
+(decodable 1080x1920 master, audible synchronized audio, byte-identical provider
+download). The owner reviews each published video afterwards and can retract it
+in the studio. A technical failure still stops before publication.
 No automatic new paid generation.</p></section>
 <section style="margin-top:20px"><h2>Trend research · categories</h2>
 <p>{{trends_weights}}</p>
@@ -60,8 +70,10 @@ Approved categories automatically join the pool of upcoming videos,
 and selection gradually favours the most viewed categories.</p></section>
 <section style="margin-top:20px"><h2>Scheduled production</h2>
 <p>{{production_status}}</p>
-<p>Every new video follows the same pipeline: idea, creation with native AI sound, review,
-six languages and publication. Uncertain outcomes wait for verification.</p></section>
+<p>Every new video follows the same pipeline: idea, creation with native AI sound,
+technical checks, six languages and direct publication on YouTube and TikTok.
+No automatic aesthetic review: the owner reviews afterwards and can retract.
+Uncertain outcomes wait for verification.</p></section>
 <section style="margin-top:20px"><h2>Email alerts</h2>
 <p>{{email_alert_status}}</p>
 <p>Each alert sends an email stating its type, date, the job concerned

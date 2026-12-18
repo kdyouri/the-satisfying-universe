@@ -1,4 +1,6 @@
 import logging
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from celery import Celery
 
@@ -135,6 +137,36 @@ def trend_scout():
         return result
     finally:
         engine.dispose()
+
+
+# Runs daily but self-gates to Monday local time (plus a bootstrap run when no
+# routing policy exists yet), so the weekly cadence cannot drift. Read-only
+# OpenRouter signals only; the previous policy stays in force on any failure.
+@celery_app.task(name="tsu.refresh_model_routing", soft_time_limit=240, time_limit=280)
+def refresh_model_routing():
+    engine = make_engine(settings.database_url.get_secret_value())
+    try:
+        from tsu.db import make_sessions
+        from tsu.model_router import policy_from, refresh_policy
+
+        with make_sessions(engine)() as db:
+            existing = policy_from(db)
+        bootstrap = bool(existing.get("bootstrap"))
+        local_day = datetime.now(ZoneInfo(settings.tz)).weekday()
+        if not bootstrap and local_day != 0:
+            return {"skipped": "not-monday"}
+        result = refresh_policy(engine)
+        logger.info("Model routing refresh: %s", result)
+        return result
+    finally:
+        engine.dispose()
+
+
+celery_app.conf.beat_schedule["refresh-video-model-routing"] = {
+    "task": "tsu.refresh_model_routing",
+    "schedule": 60.0 * 60 * 24,
+    "options": {"expires": 3600},
+}
 
 
 # Runs daily but self-gates to Monday local time (plus a bootstrap run when no

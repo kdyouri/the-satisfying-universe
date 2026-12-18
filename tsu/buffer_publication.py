@@ -20,7 +20,6 @@ from tsu.models import (
     Concept,
     ProductionJob,
     Publication,
-    QualityCheck,
     SocialAccount,
     SystemSetting,
     Video,
@@ -28,6 +27,7 @@ from tsu.models import (
     utcnow,
 )
 from tsu.native_profile import SECONDS, is_native
+from tsu.publication_policy import job_publication_eligible
 from tsu.tiktok_job import tiktok_caption
 from tsu.workflow import VERSION, ProductionBrief
 from tsu.youtube_upload import UploadError
@@ -492,14 +492,8 @@ class BufferPost:
                     raise UploadError(
                         "The leveled master must match the reviewed production record"
                     )
-            check = db.scalar(
-                select(QualityCheck).where(
-                    QualityCheck.video_id == self.video_id,
-                    QualityCheck.approved.is_(True),
-                    QualityCheck.technical_pass.is_(True),
-                )
-            )
-            if check is None:
+            check = job_publication_eligible(db, job, self.video_id)
+            if not check:
                 raise UploadError("Approved quality is required before public publication")
 
     def publish(self):

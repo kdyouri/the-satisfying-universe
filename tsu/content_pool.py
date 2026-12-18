@@ -121,14 +121,14 @@ def scheduled_durable_key(raw_key: str) -> str:
     return "production:" + hashlib.sha256(raw_key.encode()).hexdigest()
 
 
-def previous_category(db: Session, date_iso: str, slot: int) -> str | None:
+def previous_category(db: Session, date_iso: str, slot: int, slot_count: int = 2) -> str | None:
     """Category of the slot immediately before this one, when its job already exists."""
     day = date.fromisoformat(date_iso)
     if slot > 1:
         previous_day, previous_slot = day, slot - 1
     else:
-        # Production is configured as exactly two distinct daily slots.
-        previous_day, previous_slot = day - timedelta(days=1), 2
+        # Production is configured as one or two distinct daily slots.
+        previous_day, previous_slot = day - timedelta(days=1), max(1, slot_count)
     job = db.scalar(
         select(ProductionJob).where(
             ProductionJob.idempotency_key

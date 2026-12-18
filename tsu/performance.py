@@ -3,7 +3,7 @@
 import argparse
 import json
 from collections import defaultdict
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 import requests
@@ -25,6 +25,10 @@ from tsu.youtube_auth import YouTubeConnections
 
 METRICS = ("view_count", "like_count", "comment_count")
 SOURCE_PREFIX = "youtube-videos-list"
+# Editorial comparison buckets: only these go into the per-age report. The
+# router never reads any of this; it is for category and concept decisions.
+BUCKET_HOURS = {"24h": 24, "72h": 72, "7d": 168}
+REPORT_LIMIT = 100
 
 
 def _refreshed_token(settings, engine):
@@ -123,41 +127,142 @@ def _publication_category(db, publication_id):
     return category_of(concept or "")
 
 
+def _publication_day(db, publication):
+    if publication.published_at:
+        return publication.published_at.astimezone(UTC).date()
+    # Fallback: the earliest daily sample stands in for the publication day.
+    first = db.scalar(
+        select(Analytics.source)
+        .where(Analytics.publication_id == publication.id)
+        .order_by(Analytics.source)
+        .limit(1)
+    )
+    return _source_date(first) if first else None
+
+
+def _source_date(source: str | None):
+    if not source or ":" not in source:
+        return None
+    try:
+        return date.fromisoformat(source.rsplit(":", 1)[1])
+    except ValueError:
+        return None
+
+
+def _series(rows):
+    per_metric = defaultdict(dict)
+    for _publication_id, metric, source, value in rows:
+        day = _source_date(source)
+        if day is not None:
+            per_metric[metric][day] = int(value or 0)
+    return per_metric
+
+
+def _bucket_value(series, publication_day, bucket):
+    """The latest sample on or before the bucket deadline, plus its maturity.
+
+    Maturity is a property of the video's age, not of sample coverage: a video
+    older than the deadline counts towards the bucket even if a metric sample
+    is missing (its value then reads as None, an honest data gap).
+    """
+    if publication_day is None:
+        return None, False
+    deadline = publication_day + timedelta(days=BUCKET_HOURS[bucket] // 24)
+    candidates = [day for day in series if day <= deadline]
+    value = series[max(candidates)] if candidates else None
+    return value, datetime.now(UTC).date() >= deadline
+
+
 def report(settings, engine):
     sessions = make_sessions(engine)
     with sessions() as db:
         rows = db.execute(
-            select(Analytics.publication_id, Analytics.metric, Analytics.value).where(
-                Analytics.metric.in_(METRICS)
-            )
+            select(Analytics.publication_id, Analytics.metric, Analytics.source, Analytics.value)
         ).all()
-        per_publication = defaultdict(dict)
-        for publication_id, metric, value in rows:
-            per_publication[publication_id][metric] = int(value or 0)
-        categories = defaultdict(lambda: {"videos": 0, "views": 0, "likes": 0, "comments": 0})
-        for publication_id, stats in per_publication.items():
-            key = _publication_category(db, publication_id) or "uncategorized"
-            bucket = categories[key]
-            bucket["videos"] += 1
-            bucket["views"] += stats.get("view_count", 0)
-            bucket["likes"] += stats.get("like_count", 0)
-            bucket["comments"] += stats.get("comment_count", 0)
-    summary = []
-    for key, totals in sorted(categories.items()):
-        videos = max(totals["videos"], 1)
-        summary.append(
+        publications = {
+            publication.id: publication
+            for publication in db.scalars(select(Publication)).all()
+        }
+    per_publication_rows = defaultdict(list)
+    for publication_id, metric, source, value in rows:
+        per_publication_rows[publication_id].append((publication_id, metric, source, value))
+    categories = defaultdict(lambda: {"videos": 0, "views": 0, "likes": 0, "comments": 0})
+    videos = []
+    mature = defaultdict(int)
+    bucket_totals = defaultdict(lambda: defaultdict(int))
+    for publication_id, publication_rows in per_publication_rows.items():
+        publication = publications.get(publication_id)
+        if publication is None:
+            continue
+        series = _series(publication_rows)
+        cumulative = {metric: max(series.get(metric, {}).values(), default=0) for metric in METRICS}
+        publication_day = _publication_day(db, publication)
+        buckets = {}
+        for bucket in BUCKET_HOURS:
+            reached = {}
+            for metric in METRICS:
+                value, complete = _bucket_value(series.get(metric, {}), publication_day, bucket)
+                buckets.setdefault(bucket, {})[metric] = value
+                reached[metric] = complete
+            buckets[bucket]["reached"] = all(reached.values())
+        key = _publication_category(db, publication_id) or "uncategorized"
+        bucket = categories[key]
+        bucket["videos"] += 1
+        bucket["views"] += cumulative["view_count"]
+        bucket["likes"] += cumulative["like_count"]
+        bucket["comments"] += cumulative["comment_count"]
+        if buckets["7d"]["reached"]:
+            mature[key] += 1
+            for metric in METRICS:
+                bucket_totals[key][metric] += buckets["7d"][metric] or 0
+        videos.append(
             {
+                "publication_id": publication_id,
                 "category": key,
-                "videos": totals["videos"],
-                "total_views": totals["views"],
-                "avg_views": round(totals["views"] / videos, 1),
-                "total_likes": totals["likes"],
-                "avg_likes": round(totals["likes"] / videos, 1),
-                "avg_comments": round(totals["comments"] / videos, 1),
+                "age_days": (
+                    (datetime.now(UTC).date() - publication_day).days
+                    if publication_day
+                    else None
+                ),
+                "views": cumulative["view_count"],
+                "likes": cumulative["like_count"],
+                "comments": cumulative["comment_count"],
+                "buckets": buckets,
             }
         )
-    summary.sort(key=lambda item: item["avg_views"], reverse=True)
-    return {"generated_at": datetime.now(UTC).isoformat(), "categories": summary}
+    videos.sort(key=lambda item: (item["age_days"] is None, -(item["views"])))
+    summary = []
+    for key, totals in sorted(categories.items()):
+        videos_count = max(totals["videos"], 1)
+        seven_days = bucket_totals[key]
+        row = {
+            "category": key,
+            "videos": totals["videos"],
+            "total_views": totals["views"],
+            "avg_views": round(totals["views"] / videos_count, 1),
+            "total_likes": totals["likes"],
+            "avg_likes": round(totals["likes"] / videos_count, 1),
+            "avg_comments": round(totals["comments"] / videos_count, 1),
+            "mature_videos_7d": mature[key],
+            "avg_views_7d": (
+                round(seven_days["view_count"] / mature[key], 1) if mature[key] else None
+            ),
+            "avg_likes_7d": (
+                round(seven_days["like_count"] / mature[key], 1) if mature[key] else None
+            ),
+            "likes_per_1k_views_7d": (
+                round(seven_days["like_count"] * 1000 / seven_days["view_count"], 2)
+                if seven_days["view_count"]
+                else None
+            ),
+        }
+        summary.append(row)
+    summary.sort(key=lambda item: (-(item["avg_views_7d"] or 0), -item["avg_views"]))
+    return {
+        "generated_at": datetime.now(UTC).isoformat(),
+        "categories": summary,
+        "videos": videos[:REPORT_LIMIT],
+    }
 
 
 def main():

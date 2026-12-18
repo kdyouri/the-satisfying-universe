@@ -98,6 +98,13 @@ class FirstVideo:
     max_creative_attempts = 3
     max_generation_attempts = 1
     technical_failure_stops = True
+    # Profiles that record quality_review=not_performed publish on technical
+    # checks alone; the base supervised pilot keeps the paid practical review.
+    skip_quality_review = False
+
+    def post_brief(self, brief):
+        """Hook after the creative brief; the base producer adds nothing."""
+        return None
 
     def __init__(self, settings, engine, provider, directory=None, interval=20, polls=60):
         if settings.enable_daily_scheduler or settings.publishing_authorized:
@@ -112,6 +119,7 @@ class FirstVideo:
             }
         )
         self.engine, self.sessions, self.provider = engine, make_sessions(engine), provider
+        self.video_model = self.models["video_model"]
         self.disclosure_repaired = False
         self.directory = directory or settings.data_root / "pilot/first-video"
         self.directory.mkdir(parents=True, exist_ok=True)
@@ -371,7 +379,7 @@ class FirstVideo:
                             attempt=1,
                             clip_index=index,
                             provider="openrouter",
-                            model=self.models["video_model"],
+                            model=self.video_model,
                             parameters=self.generation_parameters(),
                             status="planned",
                         )
@@ -408,7 +416,7 @@ class FirstVideo:
                 attempt=attempt,
                 clip_index=index,
                 provider="openrouter",
-                model=self.models["video_model"],
+                model=self.video_model,
                 parameters=self.generation_parameters(),
                 status="planned",
             )
@@ -432,7 +440,7 @@ class FirstVideo:
                     session,
                     self.settings,
                     operation,
-                    self.models["video_model"],
+                    self.video_model,
                     "video",
                     self.clip_quote,
                     now(),
@@ -441,9 +449,9 @@ class FirstVideo:
         if not remote_id:
             effective = prompt if not corrections else f"{prompt}\n\n{corrections}"
             body = {
-                "model": self.models["video_model"],
+                "model": self.video_model,
                 "prompt": effective,
-                **self.generation_parameters(),
+                **self.generation_request(),
             }
             if index:
                 frame = self.directory / "continuity.jpg"
@@ -538,6 +546,7 @@ class FirstVideo:
                     raise RuntimeError("Unfinished legacy job requires explicit operator migration")
             self.prepare()
             brief = self.creative()
+            self.post_brief(brief)
             final = self.directory / "first-video.mp4"
             review = self.directory / "review.mp4"
             attempt, corrections = 1, None
@@ -559,6 +568,12 @@ class FirstVideo:
                     if self.technical_failure_stops:
                         raise RuntimeError("The final video failed technical inspection")
                     decision, quality = "technical_failed", None
+                    break
+                if self.skip_quality_review:
+                    # No automatic paid aesthetic review: technical validity alone
+                    # makes the media publication-eligible. The owner reviews the
+                    # published video afterwards and can retract it in the studio.
+                    decision, quality = "accepted", None
                     break
                 # Bound the multimodal request size while preserving the native 1080p master.
                 review_proxy(final, review)
@@ -640,8 +655,12 @@ class FirstVideo:
                     "title": brief.title,
                     "sha256": digest,
                     "technical_pass": technical["technical_pass"],
+                    "quality_review": (
+                        "not_performed" if self.skip_quality_review else "practical_review"
+                    ),
                     "quality_score": None if quality is None else quality.total,
                     "quality_pass": approved,
+                    "publication_eligible": approved,
                     "quality_decision": decision,
                     "production_profile": editing,
                     "issues": [] if quality is None else [i.model_dump() for i in quality.issues],
@@ -670,6 +689,10 @@ class FirstVideo:
             "aspect_ratio": "9:16",
             "generate_audio": False,
         }
+
+    def generation_request(self):
+        """The actual provider body parameters; per-model shaping lives in subclasses."""
+        return self.generation_parameters()
 
     def inspect_master(self, final):
         return inspect_final(final, require_audio=True)

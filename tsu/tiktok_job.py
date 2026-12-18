@@ -11,7 +11,6 @@ from tsu.models import (
     Concept,
     ProductionJob,
     Publication,
-    QualityCheck,
     SocialAccount,
     SystemSetting,
     Video,
@@ -19,6 +18,7 @@ from tsu.models import (
     utcnow,
 )
 from tsu.native_profile import SECONDS, is_native
+from tsu.publication_policy import job_publication_eligible, rejection_fallback
 from tsu.tiktok_auth import normalize_handle
 from tsu.tiktok_upload import MAX_TITLE_WEIGHT, TikTokDirectPost, UploadError, weighted_length
 from tsu.workflow import VERSION, ProductionBrief
@@ -154,18 +154,8 @@ class TikTokJob(TikTokDirectPost):
             )
             if account is None or "video.publish" not in (account.scopes or []):
                 raise UploadError("Connect the expected TikTok account with direct-post permission")
-            check = db.scalar(
-                select(QualityCheck).where(
-                    QualityCheck.video_id == self.video_id,
-                    QualityCheck.approved.is_(True),
-                    QualityCheck.technical_pass.is_(True),
-                )
-            )
-            fallback = (
-                self.owner_fallback
-                and self.target == "private"
-                and bool(job.payload.get("result", {}).get("rejection_fallback"))
-            )
+            check = job_publication_eligible(db, job, self.video_id)
+            fallback = self.owner_fallback and self.target == "private" and rejection_fallback(job)
             if (not check and not fallback) or not (
                 account.approved_for_publication
                 or self.target == "private"

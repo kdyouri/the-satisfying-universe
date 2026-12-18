@@ -408,6 +408,10 @@ class ProductionWorkflow:
                         f"https://www.youtube.com/watch?v={published['video_id']}",
                         alert=True,
                     )
+                if target == "published":
+                    self.record_publication_recap(
+                        job_id, published.get("url"), extra.get("tiktok_publication_result")
+                    )
                 return self.report(job_id, target)
             except BudgetBlocked:
                 with self.sessions.begin() as db:
@@ -442,6 +446,27 @@ class ProductionWorkflow:
             finally:
                 if provider and hasattr(provider, "session"):
                     provider.session.close()
+
+    def record_publication_recap(self, job_id, youtube_url, tiktok_result):
+        """One deduplicated success alert carrying the links the owner reviews."""
+        if not youtube_url:
+            return
+        tiktok_state = (tiktok_result or {}).get("status") or "not_published"
+        detail = (
+            f"Video published on YouTube: {youtube_url} "
+            f"(TikTok via Buffer: {tiktok_state}). "
+            "Review it in the studio; retraction stays available."
+        )
+        with self.sessions.begin() as db:
+            key = f"publication:{job_id}"
+            if not db.scalar(select(Alert).where(Alert.dedupe_key == key)):
+                db.add(
+                    Alert(
+                        dedupe_key=key,
+                        kind="publication_complete",
+                        message=detail,
+                    )
+                )
 
     def publish_tiktok(self, job_id, result, quality_pass=True):
         """Route the TikTok publication: public → Buffer, private → official API."""

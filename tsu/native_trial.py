@@ -6,7 +6,7 @@ from decimal import Decimal
 
 from tsu.config import Settings
 from tsu.db import make_engine
-from tsu.native_profile import V4, native_profile
+from tsu.native_profile import V4, V6
 from tsu.trial import run_trial
 from tsu.trial_policy import (
     NATIVE2_KEY,
@@ -25,7 +25,7 @@ TRIALS = {
     "v2": (NATIVE2_KEY, NATIVE2_LIMIT, NATIVE2_THEME),
     "v3": (NATIVE3_KEY, NATIVE3_LIMIT, NATIVE3_THEME),
 }
-PROFILES = {"v1": V4, "v2": V4, "v3": native_profile()}
+PROFILES = {"v1": V4, "v2": V4, "v3": V6}
 
 
 def proposal(version="v1"):

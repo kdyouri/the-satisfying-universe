@@ -3,20 +3,23 @@
 import hashlib
 import json
 import shutil
+from datetime import timedelta
 from decimal import Decimal
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from sqlalchemy import select
 
 from tsu.budget import BudgetBlocked
 from tsu.media import inspect_final
-from tsu.models import Concept, ProductionJob
+from tsu.model_router import SCENE_TYPES
+from tsu.models import Concept, ProductionJob, utcnow
 from tsu.native_profile import (
     MAX_GENERATION_USD,
     MODEL,
     SECONDS,
     generation_parameters,
     native_profile,
+    quality_review_skipped,
 )
 from tsu.openrouter import usd
 from tsu.pilot import MODELS
@@ -26,6 +29,15 @@ from tsu.workflow import JobProducer, ProductionBrief
 class NativeProductionBrief(ProductionBrief):
     prompts: list[str] = Field(min_length=1, max_length=1)
     sound_plan: None = None
+    scene_type: str = "other"
+
+    @field_validator("scene_type")
+    @classmethod
+    def known_scene(cls, value: str) -> str:
+        normalized = (value or "").strip().lower()
+        # An unknown label routes to the default scene instead of failing a
+        # settled paid creative call.
+        return normalized if normalized in SCENE_TYPES else "other"
 
 
 class NativeJobProducer(JobProducer):
@@ -36,19 +48,32 @@ class NativeJobProducer(JobProducer):
         super().__init__(settings, engine, provider, job_id, interval=interval, polls=polls)
         with self.sessions() as db:
             profile = db.get(ProductionJob, job_id).payload.get("production_profile", {})
-        self.seconds = (
-            profile.get("duration_seconds") if isinstance(profile, dict) else None
-        ) or SECONDS
-        self.max_generation_usd = (
-            profile.get("maximum_generation_usd") if isinstance(profile, dict) else None
-        ) or MAX_GENERATION_USD
+        # Historical jobs resume with their captured profile; new jobs capture the
+        # current one. An empty or unversioned profile is a defect, not a default.
+        if not isinstance(profile, dict) or not profile.get("version"):
+            raise RuntimeError("Native jobs require their captured production profile")
+        self.profile = profile
+        self.seconds = profile.get("duration_seconds") or SECONDS
+        self.max_generation_usd = profile.get("maximum_generation_usd") or MAX_GENERATION_USD
+        self.skip_quality_review = quality_review_skipped(profile)
+        # The scene router may override this per job after the creative brief;
+        # the configured champion stays the fallback route.
+        self.video_model = self.models["video_model"]
+        self.catalogue_videos: dict = {}
+        self.catalogue_texts: dict = {}
 
     def generation_parameters(self):
         return generation_parameters(self.seconds)
 
+    def generation_request(self):
+        from tsu.model_router import generation_request as shaped_request
+
+        return shaped_request(self.video_model, self.seconds)
+
     def verify_catalogue(self):
         self.provider.verify_key()
         videos, models = self.provider.catalogues()
+        self.catalogue_videos, self.catalogue_texts = videos, models
         video = videos.get(MODEL, {})
         if not (
             self.seconds in video.get("supported_durations", [])
@@ -100,6 +125,11 @@ class NativeJobProducer(JobProducer):
                 "impact or "
                 "continuous flowing water; do not request a generic repeating sound bed. No "
                 "people. "
+                "Set scene_type to the one dominant visual mechanism of the scene, chosen "
+                "exactly from: fluid (liquids, textures, mesmerizing motion), mechanism "
+                "(gears, dominoes, precise chains of cause and effect), world (miniature or "
+                "fantastical landscape), animal (an animal is the subject), transformation "
+                "(cleaning, cutting, a visible before/after), other. "
                 "Set sound_plan to null. No separate soundtrack or later editing is permitted. "
                 "Write natural titles/descriptions in en, fr, es, it, ru and zh-CN; English "
                 "base fields "
@@ -122,6 +152,77 @@ class NativeJobProducer(JobProducer):
                 "quoted_generation_usd": str(self.clip_quote),
             }
 
+    def post_brief(self, brief):
+        """Route the video model, but only for profiles without the paid review.
+
+        Historical v5/v6 jobs keep their captured model and policy on resume;
+        routing is part of the v7 publication policy, not a global override.
+        """
+        if not self.skip_quality_review:
+            return None
+        return self.route_video_model(brief)
+
+    def route_video_model(self, brief):
+        """Freeze the scene-routed model into the job before any paid generation."""
+        from zoneinfo import ZoneInfo
+
+        from tsu.budget import exposure
+        from tsu.model_router import policy_from, quote_generation, select_model
+
+        with self.sessions() as db:
+            policy = policy_from(db)
+        headroom = None
+        days_left = None
+        floor_quote = None
+        try:
+            with self.sessions() as db:
+                exposure_now = exposure(db, utcnow(), self.settings.tz)
+                headroom = (
+                    self.settings.monthly_budget_usd
+                    - exposure_now["month_spent_usd"]
+                    - exposure_now["reserved_usd"]
+                )
+                local_day = utcnow().astimezone(ZoneInfo(self.settings.tz)).date()
+                month_end = (local_day.replace(day=28) + timedelta(days=4)).replace(day=1)
+                days_left = (month_end - local_day).days + 1
+                champion_entry = self.catalogue_videos.get(
+                    (policy.get("scene_routes") or {}).get("other") or ""
+                )
+                floor_quote = quote_generation(champion_entry, self.seconds)
+        except Exception:  # noqa: BLE001 - headroom is an optimization, not a gate
+            headroom, floor_quote = None, None
+        selection = select_model(
+            policy,
+            getattr(brief, "scene_type", "other"),
+            self.catalogue_videos,
+            self.max_generation_usd,
+            monthly_headroom=headroom,
+            days_left=days_left,
+            floor_quote=floor_quote,
+        )
+        model_id = selection["model"]
+        quote = quote_generation(self.catalogue_videos.get(model_id) or {}, self.seconds)
+        if quote is None or quote <= 0:
+            raise RuntimeError("The routed model has no verified with-audio 1080p price")
+        ceiling = Decimal(
+            (policy.get("route_ceilings") or {}).get(model_id) or self.max_generation_usd
+        )
+        if quote > ceiling:
+            raise RuntimeError("The routed model's quote exceeds its ceiling")
+        self.clip_quote = quote
+        self.video_model = model_id
+        with self.sessions.begin() as db:
+            job = self.job(db)
+            job.payload = {
+                **job.payload,
+                "selected_video_model": model_id,
+                "scene_type": selection["scene_type"],
+                "routing_reason": selection["reason"],
+                "routing_policy_updated_at": selection["policy_updated_at"],
+                "quoted_generation_usd": str(quote),
+            }
+        return selection
+
     def inspect_master(self, final):
         return inspect_final(final, require_audio=True, native_seconds=self.seconds)
 
@@ -137,8 +238,10 @@ class NativeJobProducer(JobProducer):
         master = hashlib.sha256(final.read_bytes()).hexdigest()
         if master != digest:
             raise RuntimeError("The master must be byte-identical to the provider download")
+        # Echo the job's captured profile so a resumed historical job keeps its own
+        # recorded policy instead of silently adopting the current defaults.
         return {
-            **native_profile(),
+            **self.profile,
             "source_sha256": digest,
             "master_sha256": master,
         }

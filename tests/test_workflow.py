@@ -116,7 +116,7 @@ def pipeline(pg_sessions, postgres_engine, tmp_path):
             polls=polls,
         )
 
-    def create(key="one", visibility="public", *, native=False):
+    def create(key="one", visibility="public", *, native=False, version=None):
         with pg_sessions.begin() as db:
             job, _ = enqueue(
                 db,
@@ -124,6 +124,12 @@ def pipeline(pg_sessions, postgres_engine, tmp_path):
                 ProductionInput(concept=f"Original calming theme {key}", visibility=visibility),
                 legacy_profile=None if native else "contextual_audio_v3",
             )
+            if version:
+                # Pin a historical native profile to exercise its exact behavior.
+                profile = dict(job.payload["production_profile"])
+                profile["version"] = version
+                profile.pop("quality_review", None)
+                job.payload = {**job.payload, "production_profile": profile}
             return job.id
 
     return settings, make, create
@@ -656,7 +662,9 @@ def test_native_single_generation_preserves_download_and_blocks_edit_or_discard(
 
     settings, make, create = pipeline
     settings.video_model = MODEL
-    job_id = create("native-original", "private", native=True)
+    # Pinned to the completed v6 policy: this test asserts the paid practical
+    # review path and its exact cost ledger.
+    job_id = create("native-original", "private", native=True, version="native_audio_v6")
     with pg_sessions() as db:
         profile = db.get(ProductionJob, job_id).payload["production_profile"]
         assert profile["version"] == "native_audio_v6" and profile["clip_count"] == 1
@@ -733,15 +741,18 @@ def test_native_unavailable_or_unquoted_plan_stops_before_any_paid_post(pipeline
 
 @pytest.mark.postgres
 @pytest.mark.parametrize(
-    "mode,expected",
+    "mode,version,expected",
     [
-        ("native_silent", "awaiting_owner_review"),
-        ("qa_visible_major", "awaiting_owner_review"),
-        ("qa_minor", "completed_private"),
+        # A silent source is a technical failure: two attempts, then the private
+        # fallback for the owner's decision. No paid aesthetic review is involved.
+        ("native_silent", None, "awaiting_owner_review"),
+        # Historical v6 behavior: the paid practical review stops visible majors.
+        ("qa_visible_major", "native_audio_v6", "awaiting_owner_review"),
+        ("qa_minor", "native_audio_v6", "completed_private"),
     ],
 )
 def test_native_audio_and_practical_quality_stop_without_editing_or_regenerating(
-    pipeline, pg_sessions, mode, expected
+    pipeline, pg_sessions, mode, version, expected
 ):
     from pathlib import Path
 
@@ -750,7 +761,7 @@ def test_native_audio_and_practical_quality_stop_without_editing_or_regenerating
     settings, make, create = pipeline
     settings.video_model = MODEL
     requests.post(OR + "/__control", json={"mode": mode}, timeout=5).raise_for_status()
-    job_id = create("native-quality", "private", native=True)
+    job_id = create("native-quality", "private", native=True, version=version)
     assert make().run(job_id)["status"] == expected
     with pg_sessions() as db:
         generation = db.scalar(select(VideoGeneration))
@@ -783,7 +794,10 @@ def test_first_rejection_triggers_one_paid_correction_then_publishes(pipeline, p
     settings, make, create = pipeline
     settings.video_model = MODEL
     requests.post(OR + "/__control", json={"mode": "qa_fixable_once"}, timeout=5).raise_for_status()
-    job_id = create("native-correction", "public", native=True)
+    # Historical v6 policy: one paid correction after the practical review.
+    job_id = create(
+        "native-correction", "public", native=True, version="native_audio_v6"
+    )
     assert make().run(job_id)["status"] == "published"
     video_posts = [e for e in events(OR) if e["path"] == "/videos"]
     assert len(video_posts) == 2
@@ -857,13 +871,34 @@ def test_missing_brand_disclosure_is_repaired_locally_without_a_retry(pipeline, 
     requests.post(
         OR + "/__control", json={"mode": "missing_brand_once"}, timeout=5
     ).raise_for_status()
-    job_id = create("creative-repair", "public", native=True)
+    # Historical v6 policy: the repaired brief feeds the paid practical review.
+    job_id = create("creative-repair", "public", native=True, version="native_audio_v6")
     assert make().run(job_id)["status"] == "published"
     with pg_sessions() as db:
         job = db.get(ProductionJob, job_id)
         assert set(job.payload["calls"]) == {"creative", "quality_native_audio_v6"}
         assert "completed locally" in job.payload["creative_disclosure_repaired"]
     assert len(creative_events()) == 1
+
+
+@pytest.mark.postgres
+def test_no_review_profile_publishes_after_creative_alone(pipeline, pg_sessions):
+    from tsu.models import QualityCheck
+
+    settings, make, create = pipeline
+    requests.post(OR + "/__control", json={"mode": "success"}, timeout=5).raise_for_status()
+    job_id = create("no-review", "public", native=True)
+    assert make().run(job_id)["status"] == "published"
+    with pg_sessions() as db:
+        job = db.get(ProductionJob, job_id)
+        assert set(job.payload["calls"]) == {"creative"}
+        result = job.payload["result"]
+        assert result["quality_review"] == "not_performed"
+        assert result["publication_eligible"] is True
+        assert result["quality_score"] is None and result["quality_pass"] is True
+        assert db.scalar(select(func.count()).select_from(QualityCheck)) == 0
+    assert len(creative_events()) == 1
+    assert len([e for e in events(OR) if e["path"] == "/videos"]) == 1
 
 
 @pytest.mark.postgres
@@ -1096,7 +1131,7 @@ def test_native_scoped_trial_one_private_cycle_under_170_with_global_flags_off(
     with pg_sessions() as db:
         job = db.scalar(select(ProductionJob))
         assert job.payload["private_trial_authorization"]["maximum_usd"] == "1.70"
-        assert job.payload["result"]["production_profile"]["version"] == "native_audio_v6"
+        assert job.payload["result"]["production_profile"]["version"] == "native_audio_v7"
         assert db.scalar(select(func.count(VideoGeneration.id))) == 1
         assert db.scalar(select(func.sum(ModelUsage.actual_usd))) <= Decimal("1.70")
         assert db.scalar(select(Publication)).published_at is None
@@ -1156,7 +1191,7 @@ def test_native_v2_scoped_trial_free_theme_two_dollar_cap_one_private_cycle(
         job = db.scalar(select(ProductionJob))
         assert job.idempotency_key == NATIVE2_DURABLE_KEY
         assert job.payload["private_trial_authorization"]["maximum_usd"] == NATIVE2_LIMIT
-        assert job.payload["result"]["production_profile"]["version"] == "native_audio_v6"
+        assert job.payload["result"]["production_profile"]["version"] == "native_audio_v7"
         assert db.scalar(select(func.count(VideoGeneration.id))) == 1
         assert db.scalar(select(func.sum(ModelUsage.actual_usd))) <= Decimal("2.00")
         assert db.scalar(select(Publication)).published_at is None
@@ -1212,7 +1247,7 @@ def test_native_v3_scoped_trial_veo_native_audio_one_dollar_cap_one_private_cycl
         assert job.idempotency_key == NATIVE3_DURABLE_KEY
         assert job.payload["private_trial_authorization"]["maximum_usd"] == NATIVE3_LIMIT
         profile = job.payload["result"]["production_profile"]
-        assert profile["version"] == "native_audio_v6"
+        assert profile["version"] == "native_audio_v7"
         assert profile["model"] == MODEL and profile["duration_seconds"] == 8
         assert db.scalar(select(func.count(VideoGeneration.id))) == 1
         assert db.scalar(select(func.sum(ModelUsage.actual_usd))) <= Decimal("1.00")

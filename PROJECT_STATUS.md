@@ -1,6 +1,57 @@
 # Project status
 
-Updated: 2026-12-16, Africa/Casablanca.
+Updated: 2026-12-18, Africa/Casablanca.
+
+## Direct publication release implemented — 2026-12-18 (pending VPS deployment)
+
+The owner's growth plan is implemented end to end and locally verified; deployment
+to the VPS and the cadence activation remain operator steps.
+
+- **Cadence**: `production_times` now accepts exactly one or two local times
+  (single-slot ready); the daily theme selection handles a one-slot schedule
+  (yesterday's only slot is the "previous category"). Budget caps stay
+  2.00/45.00 USD.
+- **Profile native_audio_v7**: same single 8-second 1080p native-audio
+  generation (0.64 USD verified), but `quality_review = not_performed`: no
+  automatic paid aesthetic review, no invented scores. The free technical
+  inspection still gates publication; `publication_eligible` in the job result
+  is the single eligibility key for YouTube, the official TikTok API and
+  Buffer alike. Historical profiles (v4/v5/v6) resume exactly as captured
+  (the frozen v6 profile is preserved for trial history).
+- **Owner review**: the studio lists recent published videos with category,
+  model, cost and links, and offers Accept / Retract / Never-republish.
+  Retraction is a durable, verified privacy switch (intent recorded before the
+  PUT, reconciled after; idempotent; a discarded job can never be republished
+  automatically). Buffer posts cannot be deleted by API — the studio records a
+  manual-removal reminder instead. A deduplicated `publication_complete`
+  alert emails the YouTube link and the TikTok/Buffer state after each daily
+  publication.
+- **Scene routing**: `tsu/model_router.py` + `tsu/openrouter_stats.py` select
+  the generation model per job after the creative brief, from public signals
+  only (benchmark pages, weekly request counts, growth, novelty), never from
+  channel views. The selection and its reasons are frozen into the job
+  payload; the configured champion stays the fallback. A weekly Beat task
+  refreshes the policy and keeps the previous one when a signal is unreadable.
+  Reservations always use exact SKU prices, so real provider discounts only
+  lower the settled amount. A monthly-headroom guard downgrades an expensive
+  route to the champion whenever the month could no longer finish at champion
+  price — the 45.00 USD cap stays effective without starving late-month days.
+  Bootstrap routes: fluid/world/transformation/other → Veo 3.1 Lite,
+  mechanism/animal → Wan 3.0 (1.60 USD quote under its 1.70 route ceiling);
+  the weekly refresh supersedes them from live signals.
+- **Editorial analytics**: the performance report now compares videos at equal
+  age with 24h/72h/7d buckets, per-category mature-video averages and likes
+  per 1k views, plus a bounded per-video table. `engagedViews`/retention need
+  the YouTube Analytics scope and remain a documented follow-up.
+
+Verification: 182 regressions pass locally (PostgreSQL/simulation tests skip
+without `TSU_TEST_DATABASE_URL` and the port-4013 stand-in), `ruff check` clean
+on tsu/tests/scripts. New suites: tests/test_release_policy.py,
+tests/test_model_router.py, tests/test_performance_buckets.py. The OpenAPI
+snapshot was regenerated. Before activating the 20:00 slot on the VPS: deploy
+the new image, run migrations (none required — no schema change), confirm
+PRODUCTION_TIMES=("20:00",), and leave TIKTOK_* flags as configured with
+publication flowing through Buffer.
 
 ## TikTok Direct Post validated live end-to-end — 2026-12-17
 

@@ -12,7 +12,6 @@ from tsu.models import (
     Concept,
     ProductionJob,
     Publication,
-    QualityCheck,
     SocialAccount,
     SystemSetting,
     Video,
@@ -20,6 +19,7 @@ from tsu.models import (
     utcnow,
 )
 from tsu.native_profile import SECONDS, is_native
+from tsu.publication_policy import job_publication_eligible, rejection_fallback
 from tsu.trial_policy import private_trial_authorized
 from tsu.workflow import VERSION, ProductionBrief
 from tsu.youtube_auth import YOUTUBE_EDIT_SCOPE
@@ -245,20 +245,12 @@ class YouTubeJob(PrivateTestUpload):
                     SocialAccount.external_id == self.settings.youtube_channel_id,
                 )
             )
-            check = db.scalar(
-                select(QualityCheck).where(
-                    QualityCheck.video_id == self.video_id,
-                    QualityCheck.approved.is_(True),
-                    QualityCheck.technical_pass.is_(True),
-                )
-            )
+            check = job_publication_eligible(db, source_job, self.video_id)
             scoped_private = private_trial_authorized(
                 source_job, self.target, self.settings.youtube_channel_id
             )
-            fallback = (
-                self.owner_fallback
-                and self.target == "private"
-                and bool(source_job.payload.get("result", {}).get("rejection_fallback"))
+            fallback = self.owner_fallback and self.target == "private" and rejection_fallback(
+                source_job
             )
             authorized = account is not None and (
                 account.approved_for_publication or scoped_private

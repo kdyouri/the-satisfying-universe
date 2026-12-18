@@ -140,7 +140,9 @@ def schedule_production(session, now, timezone, times):
         if due > local:
             continue
         slot = index + 1
-        theme = select_theme(session, date_iso, slot, previous_category(session, date_iso, slot))
+        theme = select_theme(
+            session, date_iso, slot, previous_category(session, date_iso, slot, len(times))
+        )
         try:
             job, _ = enqueue(
                 session,

@@ -730,6 +730,102 @@ def create_app(
         resolve_alert(alert_id)
         return RedirectResponse("/admin", status_code=303)
 
+    REVIEW_ACTIONS = ("accept", "retract", "discard")
+
+    def review_queue(limit: int = 12) -> list[dict]:
+        """Recently finished videos with their owner-review state and links."""
+        from tsu.categories import category_of
+
+        with sessions() as session:
+            jobs = session.scalars(
+                select(ProductionJob)
+                .where(ProductionJob.status.in_(("published", "completed_private")))
+                .order_by(ProductionJob.updated_at.desc())
+                .limit(limit)
+            ).all()
+            rows = []
+            for job in jobs:
+                profile = job.payload.get("production_profile")
+                result = job.payload.get("result") or {}
+                publication = job.payload.get("publication_result") or {}
+                tiktok = job.payload.get("tiktok_publication_result") or {}
+                review = job.payload.get("owner_review") or {}
+                rows.append(
+                    {
+                        "job_id": job.id,
+                        "status": job.status,
+                        "review_state": review.get("state", "pending"),
+                        "youtube_url": publication.get("url"),
+                        "tiktok_status": tiktok.get("status"),
+                        "tiktok_removal": bool(job.payload.get("tiktok_manual_removal_required")),
+                        "category": category_of(job.payload.get("concept", ""))
+                        or "uncategorized",
+                        "model": profile.get("model") if isinstance(profile, dict) else None,
+                        "quality_review": (
+                            profile.get("quality_review")
+                            if isinstance(profile, dict)
+                            else "practical_review"
+                        ),
+                        "cost_usd": result.get("actual_cost_usd"),
+                        "updated_at": job.updated_at,
+                    }
+                )
+            return rows
+
+    def run_review_action(job_id: str, action: str) -> dict:
+        from tsu.publication_review import PublicationReview
+
+        if action not in REVIEW_ACTIONS:
+            raise HTTPException(404, "Unknown review action")
+        service = PublicationReview(settings, engine, job_id)
+        try:
+            if action == "accept":
+                return service.accept()
+            if action == "retract":
+                return service.retract()
+            return service.discard()
+        except UploadError as error:
+            raise HTTPException(409, str(error)) from None
+        finally:
+            service.close()
+
+    @app.get("/api/review", dependencies=protected)
+    def review_queue_api():
+        return {"videos": review_queue()}
+
+    @app.post("/api/review/{job_id}/{action}", dependencies=protected)
+    def review_action_api(job_id: str, action: str):
+        return run_review_action(job_id, action)
+
+    @app.get("/api/model-routing", dependencies=protected)
+    def model_routing():
+        from tsu.model_router import policy_from
+
+        with sessions() as session:
+            policy = policy_from(session)
+        return {
+            "policy": policy,
+            "note": (
+                "Scene routes come from public OpenRouter signals (benchmarks, weekly "
+                "usage, novelty). Channel view statistics are never used."
+            ),
+        }
+
+    @app.post("/review/{job_id}/{action}", include_in_schema=False)
+    async def review_action_browser(
+        job_id: str,
+        action: str,
+        owner: Annotated[OwnerIdentity, Depends(require_admin)],
+    ):
+        # OwnerAccess validates the form CSRF token on this form-encoded POST.
+        try:
+            run_review_action(job_id, action)
+        except HTTPException as error:
+            return RedirectResponse(
+                f"/admin?review_error={quote(str(error.detail))}", status_code=303
+            )
+        return RedirectResponse("/admin", status_code=303)
+
     @app.get("/api/openapi.json", dependencies=protected, include_in_schema=False)
     def openapi():
         return app.openapi()
@@ -738,6 +834,7 @@ def create_app(
     def admin(
         owner: Annotated[OwnerIdentity, Depends(require_admin)],
         page: int = Query(default=1, ge=1),
+        review_error: str = Query(default=""),
     ):
         data = overview_data()
         template = Path(__file__).with_name("admin.html").read_text()
@@ -958,6 +1055,50 @@ def create_app(
         alert_rows = "".join(alert_row(alert) for alert in unresolved) or (
             '<tr><td colspan="5">No open alerts.</td></tr>'
         )
+
+        def review_row(row):
+            when = row["updated_at"].astimezone(local_zone).strftime("%Y-%m-%d %H:%M")
+            video_link = (
+                f'<a href="{escape(row["youtube_url"])}" target="_blank" rel="noreferrer">'
+                "Open on YouTube</a>"
+                if row["youtube_url"]
+                else "—"
+            )
+            note = f"TikTok: {escape(row['tiktok_status'])}" if row["tiktok_status"] else ""
+            if row["tiktok_removal"]:
+                note = (note + " · " if note else "") + "TikTok: delete manually in the app"
+            buttons = ""
+            if row["review_state"] == "pending":
+                base = "/review/" + escape(row["job_id"])
+                for action, label in (
+                    ("accept", "Accept"),
+                    ("retract", "Retract"),
+                    ("discard", "Never republish"),
+                ):
+                    buttons += (
+                        f'<form style="display:inline" action="{base}/{action}" method="post">'
+                        f'<input type="hidden" name="csrf" value="{escape(owner.csrf)}">'
+                        f'<button type="submit">{label}</button></form> '
+                    )
+            return (
+                "<tr>"
+                f"<td>{when}</td>"
+                f"<td>{video_link}<br><small>{escape(row['status'])}"
+                f"{' · ' + note if note else ''}</small></td>"
+                f"<td>{escape(row['category'])}<br>"
+                f"<small>{escape(row['model'] or '?')} · review: "
+                f"{escape(str(row['quality_review']))}</small></td>"
+                f"<td><small>{escape(str(row['cost_usd'] or '?'))} USD</small></td>"
+                f"<td>{escape(row['review_state'])}<br>{buttons}</td>"
+                "</tr>"
+            )
+
+        review_rows = "".join(review_row(row) for row in review_queue()) or (
+            '<tr><td colspan="5">No published video yet.</td></tr>'
+        )
+        review_error_line = (
+            f'<p style="color:#ff9d9d">{escape(review_error)}</p>' if review_error else ""
+        )
         return HTMLResponse(
             template.replace("{{jobs}}", jobs or "<li>No jobs yet</li>")
             .replace(
@@ -969,6 +1110,8 @@ def create_app(
             .replace("{{alerts}}", str(data["unresolved_alerts"]))
             .replace("{{alert_rows}}", alert_rows)
             .replace("{{alert_pager}}", pager)
+            .replace("{{review_rows}}", review_rows)
+            .replace("{{review_error}}", review_error_line)
             .replace("{{youtube_status}}", status)
             .replace("{{tiktok_status}}", tiktok_status_line)
             .replace("{{tiktok_actions}}", tiktok_actions)
