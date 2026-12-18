@@ -1,18 +1,27 @@
 # Owner tasks and handoffs
 
-## Connect and validate TikTok — 2026-12-16 — code deployed, owner steps pending
+## Connect and validate TikTok — 2026-12-16 → 2026-12-18 — DONE (Buffer public, API private)
 
-The TikTok Content Posting API adapter is implemented, tested locally (25 new
-regressions, full suite green) and **deployed to the VPS on 2026-12-16**: the seven
-changed files plus the three new modules were scp'd after md5 verification (backups
-`.bak-20261216` including `.env`), images rebuilt, api/migrate/worker/beat restarted,
-`alembic` no-op (no schema change). Verified live in the api container:
-`tiktok_oauth_configured=True`, `tiktok_publishing_available=False`, TikTok modules
-import cleanly, `/health/live` 200, `/api/tiktok/status` 401 unauthenticated and
-returns the expected owner-only JSON with the dashboard section present in
-`tsu/admin.html`. The VPS `.env` now carries the TikTok client keys,
-`TIKTOK_HANDLE=@technoinno0` (exact profile handle confirmed against
-tiktok.com/@technoinno0) and both TikTok flags at `false`.
+**Déroulé final.** TikTok a refusé la production approval pour l'app personnelle
+(note de review : « Applications intended strictly for personal, testing, or internal
+company use are not eligible for production approval »). Le pivot opérationnel est
+**Buffer** (partenaire audité, plan gratuit) pour la publication publique :
+le studio téléverse l'asset vidéo via tus (uploads.buffer.com, une requête ≤ 100 Mo)
+puis `createPost` GraphQL avec `mode: customScheduled` (+3 minutes) — durable,
+réconcilié, idempotent. La publication **privée** (`SELF_ONLY`) continue par l'API
+officielle pour les cibles privées. Routage par visibilité dans le workflow :
+public → Buffer, privé → API ; aucun doublon sur le compte.
+
+**Validé en production le 2026-12-18** : job 97ecf6bd (vidéo publique YouTube)
+publié publiquement sur TikTok via Buffer (`buffer_id 6b2543e4…`, reconcile
+`sent`, statut `processed_public`). Le worker et l'API disposent du routage.
+Résultat : chaque vidéo programmée (12:00/20:00) part automatiquement sur
+YouTube **et** TikTok en public, sans intervention.
+
+**Reste à surveiller (facultatif)** : le churn qualité (2 corrections payantes
+certaines nuits consomment le plafond journalier) — analyser les rejets pour
+réduire les dépenses. Le post privé du job de test TikTok reste basculable
+manuellement en public depuis l'application si souhaité.
 Remaining owner steps:
 
 1. ~~Portail développeur : app créée, sandbox créée~~ Reste : compléter le formulaire
