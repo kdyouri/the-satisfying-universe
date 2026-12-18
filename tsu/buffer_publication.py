@@ -7,6 +7,7 @@ import re
 import subprocess
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -554,7 +555,7 @@ class BufferPost:
                     raise UploadError(
                         "An earlier Buffer create is ambiguous; owner attention required"
                     )
-                due_at = utcnow().strftime("%Y-%m-%dT%H:%M:%S.000Z")
+                due_at = (utcnow() + timedelta(minutes=3)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
                 buffer_id = self.create_post(asset_id, due_at)
                 with self.sessions.begin() as db:
                     state = db.get(SystemSetting, self.operation_key, with_for_update=True)
