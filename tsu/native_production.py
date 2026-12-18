@@ -185,9 +185,9 @@ class NativeJobProducer(JobProducer):
                 local_day = utcnow().astimezone(ZoneInfo(self.settings.tz)).date()
                 month_end = (local_day.replace(day=28) + timedelta(days=4)).replace(day=1)
                 days_left = (month_end - local_day).days + 1
-                champion_entry = self.catalogue_videos.get(
-                    (policy.get("scene_routes") or {}).get("other") or ""
-                )
+                # The floor is the configured operational champion — never a
+                # score winner that may itself be unaffordable or unvalidated.
+                champion_entry = self.catalogue_videos.get(self.settings.video_model)
                 floor_quote = quote_generation(champion_entry, self.seconds)
         except Exception:  # noqa: BLE001 - headroom is an optimization, not a gate
             headroom, floor_quote = None, None

@@ -171,22 +171,30 @@ def test_compute_policy_ranks_per_scene_with_price_tie_break():
     assert neutral["scene_routes"]["fluid"] == "alibaba/wan-3.0"  # popularity wins ties
 
 
-def test_select_model_respects_ceilings_and_falls_back_deterministically():
+def test_select_model_respects_ceilings_validation_and_falls_back_deterministically():
     catalogue = {m["id"]: m for m in (VEO, WAN, HEYGEN)}
     policy = bootstrap_policy()
     assert policy["scene_routes"]["mechanism"] == "alibaba/wan-3.0"
+    assert policy["validated_models"] == ["google/veo-3.1-lite", "alibaba/wan-3.0"]
     chosen = select_model(policy, "mechanism", catalogue, "0.70")
     assert chosen["model"] == "alibaba/wan-3.0"  # its own route ceiling applies
     assert chosen["quote_usd"] == "1.600000"
     assert chosen["policy_bootstrap"] is True
     # Without the Wan route ceiling the 0.70 default ceiling excludes it, and the
-    # champion route ("other") is not in the catalogue: the cheapest eligible wins.
+    # champion route ("other") is not in the catalogue: no validated model is
+    # affordable, so the selection stops honestly.
     without_ceiling = {**policy, "route_ceilings": {}}
-    fallback = select_model(
-        without_ceiling, "mechanism", {m["id"]: m for m in (WAN, HEYGEN)}, "0.70"
-    )
-    assert fallback["model"] == "heygen/heygen-video-1"
-    assert "quote_1.600000_above_ceiling_0.70" in fallback["reason"]["alibaba/wan-3.0"]
+    with pytest.raises(RoutingUnavailable):
+        select_model(without_ceiling, "mechanism", {m["id"]: m for m in (WAN, HEYGEN)}, "0.70")
+    # An unvalidated high scorer is never selected, even when affordable.
+    unvalidated = {
+        **policy,
+        "scene_routes": {**policy["scene_routes"], "other": HEYGEN["id"]},
+        "ranking": {**policy["ranking"], "other": [HEYGEN["id"], VEO["id"]]},
+    }
+    pick = select_model(unvalidated, "other", catalogue, "2.00")
+    assert pick["model"] == "google/veo-3.1-lite"
+    assert pick["reason"][HEYGEN["id"]] == "not_validated_yet"
     # Unknown scene labels route through the default route.
     assert select_model(policy, "strange", catalogue, "0.70")["model"] == "google/veo-3.1-lite"
     # Nothing affordable at all stops honestly instead of inventing a choice.
@@ -215,6 +223,16 @@ def test_monthly_headroom_downgrades_instead_of_starving_late_month():
     # No headroom information keeps the pure quality ranking untouched.
     plain = select_model(policy, "mechanism", catalogue, "0.70")
     assert plain["model"] == "alibaba/wan-3.0"
+    # A wrongly inflated floor (an unaffordable score winner) vetoes the whole
+    # walk, but the cheapest-validated fallback then rescues the day with the
+    # champion — the layered defense the first live run demonstrated.
+    rescued = select_model(
+        policy, "mechanism", catalogue, "0.70",
+        monthly_headroom=Decimal("19.86"), days_left=15, floor_quote=Decimal("1.76"),
+    )
+    assert rescued["model"] == "google/veo-3.1-lite"
+    assert "fallback_cheapest" in rescued["reason"]["google/veo-3.1-lite"]
+    assert "cannot_floor" in str(rescued["reason"].get("alibaba/wan-3.0"))
 
 
 class FakeResponse:

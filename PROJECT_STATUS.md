@@ -53,6 +53,31 @@ the new image, run migrations (none required — no schema change), confirm
 PRODUCTION_TIMES=("20:00",), and leave TIKTOK_* flags as configured with
 publication flowing through Buffer.
 
+## Deployed live, first-run routing defect fixed the same day — 2026-12-18
+
+The release deployed to the VPS (single 20:00 slot, 26 then 31 runtime checks
+passing, routing policy refreshed from live signals). Africa/Casablanca is
+UTC+0 in December 2026 under tzdata 2026.6, so the 20:00 slot fires at 20:00
+UTC — the schedule is correct; the transition bridge simply fired an hour
+early and only replayed the noon slot.
+
+The first v7 job exposed two router defects, both fixed and redeployed
+(image d0ae5a1d):
+- the monthly-headroom floor used the score-winning "other" route (FLUX,
+  1.76 USD) instead of the configured champion, vetoing every model;
+- the cheapest-fallback then selected heygen-video-1, an unvalidated adapter,
+  for a real public job.
+
+The HeyGen clip measured 1080x1890 and the technical gate correctly refused
+it; the follow-up generation reservation hit the 2.70 daily cap
+(2.53 USD already settled that day) and the job stopped as budget_blocked.
+The stuck job was cancelled durably (owner_discarded/never_publish; the
+settled 0.600000 USD stays on record). Fixes now enforced by code and tests:
+selection walks only the policy's validated_models (bootstrap: Veo 3.1 Lite,
+Wan 3.0 — Wan admitted because its failure mode is a blocked publication),
+and the headroom floor is the configured champion. A wrong floor now
+degrades to the cheapest-validated fallback instead of an unvalidated model.
+
 ## TikTok Direct Post validated live end-to-end — 2026-12-17
 
 The first complete TikTok publication succeeded on the VPS: job 9d13f6b9 generated

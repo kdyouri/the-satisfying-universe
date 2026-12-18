@@ -52,6 +52,11 @@ BOOTSTRAP_ROUTES = {
 }
 # Higher generation ceilings are owner policy decisions, not router choices.
 ROUTE_CEILINGS = {"alibaba/wan-3.0": "1.70"}
+# Only models whose adapter has passed a capped technical validation may serve
+# a real job. Wan is admitted because its failure mode is safe: the technical
+# gate blocks publication and the price ceiling bounds the attempt. Any other
+# model stays out until the owner extends this list explicitly.
+VALIDATED_MODELS = ("google/veo-3.1-lite", "alibaba/wan-3.0")
 
 # Benchmark pages embed the results as escaped JSON inside the SSR payload. The
 # escape depth varies between cells, so every quote accepts one or two backslashes.
@@ -214,8 +219,9 @@ def score_model(entry, scene_type, pages_scores, popularity, growth, now):
     }
 
 
-def compute_policy(catalogue, stats, pages_scores, now):
+def compute_policy(catalogue, stats, pages_scores, now, validated=None):
     """Rank eligible models per scene; the best score wins, price breaks ties."""
+    validated = list(validated) if validated else list(VALIDATED_MODELS)
     popularity, growth = popularity_and_growth(stats)
     candidates = []
     for model_id, entry in catalogue.items():
@@ -243,6 +249,7 @@ def compute_policy(catalogue, stats, pages_scores, now):
         "scene_routes": routes,
         "ranking": ranking,
         "route_ceilings": dict(ROUTE_CEILINGS),
+        "validated_models": list(validated),
         "scores": scored,
         "prices_usd_8s": {model_id: str(price) for model_id, _entry, price in candidates},
         "benchmark_coverage": {page: bool(pages_scores.get(page)) for page in BENCHMARK_PAGES},
@@ -267,6 +274,7 @@ def bootstrap_policy(now=None):
         "scene_routes": routes,
         "ranking": ranking,
         "route_ceilings": dict(ROUTE_CEILINGS),
+        "validated_models": list(VALIDATED_MODELS),
     }
 
 
@@ -292,14 +300,17 @@ def select_model(
     """Deterministic selection with an auditable reason; never invents a model.
 
     The walk follows the policy's own ranking for the scene, then the champion
-    route, and only as a last resort the cheapest eligible model. A model whose
-    verified quote exceeds its ceiling is skipped with a recorded reason. When
-    the caller supplies monthly headroom, a costly route is only allowed while
-    the month could still be completed at the champion's price — otherwise the
-    selection downgrades instead of letting a late-month job hit the cap and
-    produce nothing.
+    route, and only as a last resort the cheapest eligible model. Every
+    candidate must be on the policy's validated list — an attractive score
+    never sends a real job to an unproven adapter. A model whose verified
+    quote exceeds its ceiling is skipped with a recorded reason. When the
+    caller supplies monthly headroom, a costly route is only allowed while
+    the month could still be completed at the champion's price — otherwise
+    the selection downgrades instead of letting a late-month job hit the cap
+    and produce nothing.
     """
     scene_type = scene_type if scene_type in SCENE_TYPES else "other"
+    validated = policy.get("validated_models") or list(VALIDATED_MODELS)
     ranking = policy.get("ranking") or {}
     routes = policy.get("scene_routes") or BOOTSTRAP_ROUTES
     if not ranking:
@@ -317,6 +328,9 @@ def select_model(
     chosen = None
     reason = {}
     for model_id in order:
+        if model_id not in validated:
+            reason[model_id] = "not_validated_yet"
+            continue
         entry = catalogue.get(model_id)
         price = quote_generation(entry) if entry else None
         if price is None:
@@ -341,9 +355,12 @@ def select_model(
         reason[model_id] = f"selected_quote_{price}_ceiling_{ceiling}"
         break
     if chosen is None:
-        # Last resort only: the cheapest eligible model inside the default ceiling.
+        # Last resort only: the cheapest validated eligible model inside the
+        # default ceiling. An unvalidated model is never a fallback.
         affordable = []
         for model_id, entry in catalogue.items():
+            if model_id not in validated:
+                continue
             price = quote_generation(entry)
             if price is not None and price <= Decimal(default_ceiling):
                 affordable.append((price, model_id))
@@ -352,7 +369,7 @@ def select_model(
             chosen = affordable[0][1]
             reason[chosen] = f"fallback_cheapest_quote_{affordable[0][0]}"
     if chosen is None:
-        raise RoutingUnavailable("no affordable eligible model for this scene")
+        raise RoutingUnavailable("no affordable validated model for this scene")
     return {
         "model": chosen,
         "scene_type": scene_type,
@@ -369,6 +386,16 @@ def refresh_policy(engine, http_get=None, now=None):
 
     now = now or datetime.now(UTC)
     http_get = http_get or requests.get
+    from tsu.db import make_sessions
+    from tsu.models import SystemSetting
+
+    previous_validated = None
+    sessions = make_sessions(engine)
+    with sessions() as db:
+        stored = db.get(SystemSetting, POLICY_KEY)
+        if stored and isinstance(stored.value, dict):
+            current = stored.value.get("current") or {}
+            previous_validated = current.get("validated_models")
     try:
         catalogue_response = http_get(CATALOGUE_URL, timeout=(10, 60))
         catalogue_response.raise_for_status()
@@ -376,7 +403,7 @@ def refresh_policy(engine, http_get=None, now=None):
         catalogue = {entry["id"]: entry for entry in catalogue_raw if isinstance(entry, dict)}
         stats = fetch_weekly_video_requests(http_get=http_get, now=now)
         pages_scores = fetch_benchmarks(http_get=http_get)
-        policy = compute_policy(catalogue, stats, pages_scores, now)
+        policy = compute_policy(catalogue, stats, pages_scores, now, previous_validated)
     except (
         StatsUnavailable,
         RoutingUnavailable,
