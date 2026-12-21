@@ -144,6 +144,8 @@ class FakeBufferHTTP:
                 "create_error": "sent",
                 "create_lost": "sent",
             }.get(self.mode, "sent")
+            if self.mode == "sending":
+                state = "sending" if self.post_queries < 2 else "sent"
             return FakeResponse(
                 200,
                 {"data": {"posts": {"edges": [{"node": {"id": "buf-1", "status": state}}]}}},
@@ -272,6 +274,21 @@ def test_full_buffer_publication_then_sent(pg_sessions, postgres_engine, tmp_pat
         state = db.get(SystemSetting, "buffer:job:" + job.id)
         assert state.value["verified"]["buffer_status"] == "sent"
         assert http.uploads and http.uploads[0] > 0
+
+
+@pytest.mark.postgres
+def test_reconcile_during_sending_waits_for_the_terminal_state(
+    pg_sessions, postgres_engine, tmp_path
+):
+    settings = configured(buffer_publishing_authorized=True, data_root=tmp_path)
+    service, job, http = build_service(pg_sessions, postgres_engine, tmp_path, settings)
+    assert service.publish()["status"] == "buffered"
+    http.mode = "sending"
+    http.post_queries = 0
+    assert service.reconcile()["status"] == "buffered"
+    completed = service.reconcile()
+    assert completed["status"] == "processed_public"
+    assert completed["verified"]["buffer_status"] == "sent"
 
 
 @pytest.mark.postgres

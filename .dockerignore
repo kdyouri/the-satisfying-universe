@@ -8,6 +8,8 @@ secrets
 __pycache__
 .pytest_cache
 *.db
+._*
+.DS_Store
 generated
 approved
 rejected

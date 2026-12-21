@@ -450,7 +450,8 @@ class BufferPost:
         if post is None:
             raise UploadError("Buffer no longer tracks this post; owner attention required")
         remote_state = (post.get("status") or "").strip().lower()
-        if remote_state in ("", "scheduled", "buffered"):
+        if remote_state in ("", "scheduled", "buffered", "sending"):
+            # "sending" is Buffer's transient in-flight state; wait for a terminal one.
             return current
         if remote_state not in ("sent", "failed", "error"):
             raise UploadError("Unexpected Buffer post state; owner attention required")
