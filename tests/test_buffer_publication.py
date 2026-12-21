@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from tsu.api import create_app
 from tsu.buffer_publication import BufferHTTP
@@ -272,6 +272,41 @@ def test_full_buffer_publication_then_sent(pg_sessions, postgres_engine, tmp_pat
         state = db.get(SystemSetting, "buffer:job:" + job.id)
         assert state.value["verified"]["buffer_status"] == "sent"
         assert http.uploads and http.uploads[0] > 0
+
+
+@pytest.mark.postgres
+def test_buffer_publication_works_while_workflow_lock_is_held(
+    pg_sessions, postgres_engine, tmp_path
+):
+    # Regression: the workflow lock (865190044) is held for the whole run(), so the
+    # Buffer publication must use its own advisory lock ID, not share it.
+    settings = configured(buffer_publishing_authorized=True, data_root=tmp_path)
+    service, job, http = build_service(pg_sessions, postgres_engine, tmp_path, settings)
+    with postgres_engine.connect() as workflow:
+        workflow.execute(text("SELECT pg_advisory_lock(865190044)"))
+        try:
+            result = service.publish()
+        finally:
+            workflow.execute(text("SELECT pg_advisory_unlock(865190044)"))
+    assert result["status"] == "buffered"
+    assert result["buffer_id"] == "buf-1"
+
+
+@pytest.mark.postgres
+def test_second_buffer_publication_stays_refused_while_active(
+    pg_sessions, postgres_engine, tmp_path
+):
+    settings = configured(buffer_publishing_authorized=True, data_root=tmp_path)
+    service, job, http = build_service(pg_sessions, postgres_engine, tmp_path, settings)
+    with postgres_engine.connect() as holder:
+        holder.execute(text("SELECT pg_advisory_lock(865190045)"))
+        try:
+            with pytest.raises(UploadError, match="already active"):
+                service.publish()
+        finally:
+            holder.execute(text("SELECT pg_advisory_unlock(865190045)"))
+    with make_sessions(postgres_engine)() as db:
+        assert db.scalar(select(Publication)) is None
 
 
 @pytest.mark.postgres

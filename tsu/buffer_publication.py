@@ -122,15 +122,19 @@ class BufferHTTP:
 
 @contextmanager
 def buffer_lock(engine):
+    # Advisory lock IDs must stay unique per subsystem: 865190041 pilot, 865190042
+    # YouTube, 865190043 TikTok, 865190045 Buffer. The workflow lock (865190044) is
+    # held for the whole run(), so sharing an ID here made every automatic Buffer
+    # publication refuse itself ("already active") from a second pooled connection.
     if engine.dialect.name != "postgresql":
         raise UploadError("Live Buffer publication state requires PostgreSQL")
     with engine.connect() as connection:
-        if not connection.scalar(text("SELECT pg_try_advisory_lock(865190044)")):
+        if not connection.scalar(text("SELECT pg_try_advisory_lock(865190045)")):
             raise UploadError("This Buffer publication is already active")
         try:
             yield
         finally:
-            connection.execute(text("SELECT pg_advisory_unlock(865190044)"))
+            connection.execute(text("SELECT pg_advisory_unlock(865190045)"))
 
 
 CREATE_POST_MUTATION_TEMPLATE = """
