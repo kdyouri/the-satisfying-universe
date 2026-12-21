@@ -1,6 +1,37 @@
 # Project status
 
-Updated: 2026-12-18, Africa/Casablanca.
+Updated: 2026-12-21, Africa/Casablanca.
+
+## Buffer advisory-lock collision fixed; wedged worker recovered — 2026-12-21
+
+Why automatic TikTok publication never worked, and the fix now live on the VPS:
+
+- **Deterministic self-conflict**: `workflow_lock` and `buffer_lock` shared advisory
+  ID 865190044. `run()` holds the workflow lock for the whole job, so every
+  in-workflow public→Buffer→TikTok publication refused itself from a second pooled
+  connection ("This Buffer publication is already active"), recorded
+  `buffer_publication_error` plus a `buffer_owner_attention` alert while YouTube
+  still published (first hit: job 5b7bb753 on 2026-12-19 20:05). The only successful
+  Buffer post (2026-12-18, job 97ecf6bd) was a supervised run outside the workflow.
+  Buffer now takes its own ID, 865190045.
+- **Transient state gap**: Buffer reports "sending" while delivering a post;
+  reconcile treated it as an unexpected terminal state. It now waits like for
+  scheduled posts (buffered → sending → sent covered by a regression).
+- **Worker wedged by a full disk**: the VPS disk filled on 2026-12-20 03:33 (Redis
+  AOF and billiard /tmp writes failed, celery pool died); scans kept being scheduled
+  but nothing ran, so no job was created after 2026-12-19 20:00 and the Dec 20 slot
+  was missed. 4.2 GB of Docker build cache and the macOS AppleDouble debris (whose
+  null bytes also broke the rebuilt migrate image with a SyntaxError) were removed;
+  5+ GB free; the worker processes scans again and today's 20:00 slot should fire
+  normally. Rebuilds re-accumulate build cache — run `docker builder prune -f` after
+  future deploys.
+- **Catch-up**: the 2026-12-19 video (Chisel Bevel Mirror Polishing on Wet Stone,
+  job 5b7bb753) was published to TikTok through Buffer in a supervised run
+  (buffer_id 6b2954e64dfb42af070af0b0, reconcile sent → processed_public,
+  publication ce2a2541…). Owner should confirm visibility on @technoinno0.
+
+Verification: 224 regressions pass with a disposable PostgreSQL 15, `ruff check`
+clean on changed files; both fixes are in the deployed migrate/api/worker images.
 
 ## Direct publication release implemented — 2026-12-18 (pending VPS deployment)
 
